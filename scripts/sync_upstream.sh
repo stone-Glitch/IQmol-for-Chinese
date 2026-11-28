@@ -20,8 +20,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$SRC_DIR"
 
-UPSTREAM_REMOTE="${UPSTREAM_REMOTE:-origin}"   # 上游远程名(默认 origin)
-UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-master}"
+# 真正的上游是 nutjunkie/IQmol（remote 名 upstream）；origin 是我们自己的 fork，
+# 若误用 origin 会把自己的 main 当上游，永远报告"无更新"。
+UPSTREAM_REMOTE="${UPSTREAM_REMOTE:-upstream}"
+UPSTREAM_BRANCH="${UPSTREAM_BRANCH:-master}"   # 上游默认分支随版本可能变 main，可用环境变量覆盖
 PATCH_DIR="${PATCH_DIR:-$SRC_DIR/patches}"
 DO_MERGE=0
 DO_PATCH=0

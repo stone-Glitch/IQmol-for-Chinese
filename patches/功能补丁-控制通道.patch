@@ -1,0 +1,1392 @@
+diff --git a/src/Main/CMakeLists.txt b/src/Main/CMakeLists.txt
+index cd1e528..9390b3c 100644
+--- a/src/Main/CMakeLists.txt
++++ b/src/Main/CMakeLists.txt
+@@ -1,8 +1,9 @@
+-find_package(Qt5 COMPONENTS Core Gui Widgets Xml OpenGL REQUIRED)
++find_package(Qt5 COMPONENTS Core Gui Widgets Xml OpenGL Network REQUIRED)
+ set(LIB Main)
+ 
+ set( HEADERS
+    AboutDialog.h
++   ControlServer.h
+    FragmentTable.h
+    HelpBrowser.h
+    IQmolApplication.h
+@@ -15,6 +16,7 @@ set( HEADERS
+ 
+ set( SOURCES
+    AboutDialog.C
++   ControlServer.C
+    FragmentTable.C
+    HelpBrowser.C
+    IQmolApplication.C
+@@ -57,6 +59,7 @@ target_link_libraries(${LIB} PRIVATE
+    Qt5::Widgets
+    Qt5::Xml
+    Qt5::OpenGL
++   Qt5::Network
+ )
+ 
+ if (WITH_GROMACS)
+diff --git a/src/Main/ControlServer.C b/src/Main/ControlServer.C
+new file mode 100644
+index 0000000..84bf9fd
+--- /dev/null
++++ b/src/Main/ControlServer.C
+@@ -0,0 +1,441 @@
++// ---------------------------------------------------------------------------
++//  ControlServer.C
++//
++//  See ControlServer.h for the protocol and the design rules.
++//
++//  Compiles against Qt5 (IQmol3's baseline). If your fork has moved to Qt6,
++//  the only changes needed are:
++//      QJsonDocument / QLocalServer / QUuid  -> unchanged
++//      QStandardPaths::RuntimeLocation       -> unchanged
++//      qrand / QRandomGenerator              -> not used here
++// ---------------------------------------------------------------------------
++
++#include "ControlServer.h"
++
++#include <QCoreApplication>
++#include <QDateTime>
++#include <QDir>
++#include <QFile>
++#include <QJsonArray>
++#include <QJsonDocument>
++#include <QJsonObject>
++#include <QLocalServer>
++#include <QLocalSocket>
++#include <QProcessEnvironment>
++#include <QStandardPaths>
++#include <QTemporaryFile>
++#include <QUuid>
++
++#include <cstdio>
++
++namespace IQmol {
++
++namespace {
++   const int    kProtocolVersion = 1;
++   const char*  kServerName      = "iqmol-ctrl";
++   const qint64 kMaxFrameBytes   = 1 << 20;   // 1 MiB: a command is never big
++
++   // A crashed instance can leave its socket behind. Binding over it is only
++   // safe if nobody is listening, otherwise we would steal a live instance's
++   // endpoint. Note QLocalServer::listen() would remove the stale file itself,
++   // so this check has to happen first.
++   bool socketIsStale(QString const& path)
++   {
++      if (!QFile::exists(path)) return true;
++      QLocalSocket probe;
++      probe.connectToServer(path);
++      if (probe.waitForConnected(300)) {
++         probe.disconnectFromServer();
++         return false;                     // somebody is alive on it
++      }
++      return true;
++   }
++}
++
++
++ControlServer::ControlServer(QObject* parent)
++   : QObject(parent), m_server(nullptr), m_bound(false)
++{
++}
++
++
++ControlServer::~ControlServer()
++{
++   stop();
++}
++
++
++QSet<QString> ControlServer::allowedCommands()
++{
++   // All thirteen commands are wired up in IQmolApplication; nothing here is
++   // a stub. "render"/"movie" arrived with the headless batch follow-up.
++   //
++   // Anything not in this set is dropped without a reply - see rule 4 in the
++   // header. Note what is deliberately absent: nothing here closes the app,
++   // changes preferences, submits a job, or writes outside a whitelisted
++   // directory. Those are user actions and stay that way.
++   //
++   // This is consulted on every inbound frame (and again by "state"), so build
++   // the immutable set once. Function-local statics are thread-safe since C++11.
++   static const QSet<QString> cmds = QSet<QString>()
++        << "ping"
++        << "load"
++        << "state"
++        << "play"           // drives Frequencies / GeometryList layers
++        << "pause"
++        << "stop"
++        << "frame"          // {n: int, track: int}; without n = read-only query
++        << "surface"        // {type: vdw|promolecule|sid, quality, iso}
++        << "listSurfaces"
++        << "snapshot"       // {out: filename, width, height} - confined dir
++        << "clear"          // remove all Systems (fixes load-append blank view)
++        << "render"         // {track, from, to, prefix} -> PNG sequence
++        << "movie";         // render + ffmpeg -> mp4
++   return cmds;
++}
++
++
++QString ControlServer::runtimeDir() const
++{
++   // Both ends must agree on this directory, so do not simply delegate to
++   // QStandardPaths::RuntimeLocation. With XDG_RUNTIME_DIR set (the normal
++   // desktop case: /run/user/1000) Qt and a Node client agree. Without it,
++   // Qt falls back to /tmp/runtime-<user> while a Node client (os.tmpdir())
++   // falls back to /tmp, and the client would never find us - so we pick the
++   // temp dir ourselves in that case.
++   const QByteArray xdg(qgetenv("XDG_RUNTIME_DIR"));
++   if (!xdg.isEmpty()) return QString::fromLocal8Bit(xdg);
++
++   QString dir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
++   if (dir.isEmpty()) dir = QDir::tempPath();
++   if (dir.isEmpty()) dir = QDir::homePath() + "/.iqmol";
++   return dir;
++}
++
++
++bool ControlServer::start(QString* error)
++{
++   if (m_server) return true;
++
++   const QString dir = runtimeDir();
++   QDir().mkpath(dir);
++
++#ifdef Q_OS_WIN
++   // A bare name gives us \\.\pipe\iqmol-ctrl, which Node's net.connect can
++   // open as \\.\pipe\iqmol-ctrl too.
++   const QString endpoint = QString("\\\\.\\pipe\\%1").arg(kServerName);
++   m_socketPath           = QString(kServerName);
++#else
++   // Absolute path on Unix so the socket lands somewhere predictable and the
++   // client does not have to guess Qt's temp layout.
++   m_socketPath = dir + "/" + QString(kServerName) + ".sock";
++   const QString endpoint = m_socketPath;
++#endif
++
++   // Never evict a socket that is still bound, even if its path is gone (the
++   // file removed by hand, or a crashed owner): QLocalServer would recreate the
++   // path and silently drop the old listener, leaving a live app unreachable.
++   // Only an unbound leftover file is safe to remove.
++   if (!socketIsStale(m_socketPath)) {
++      if (error) {
++         *error = QString("another instance is already listening on %1")
++                     .arg(m_socketPath);
++      }
++      return false;
++   }
++   QLocalServer::removeServer(m_socketPath);
++
++   m_server = new QLocalServer(this);
++   if (!m_server->listen(m_socketPath)) {
++      const QString why = m_server->errorString();
++      delete m_server;
++      m_server = nullptr;
++      if (error) {
++         *error = QString("cannot listen on %1: %2").arg(m_socketPath).arg(why);
++      }
++      return false;
++   }
++
++   connect(m_server, &QLocalServer::newConnection,
++           this, &ControlServer::onNewConnection);
++
++   m_bound = true;
++
++   m_token        = QUuid::createUuid().toString(QUuid::WithoutBraces);
++   m_startedAt    = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
++   m_endpointPath = dir + "/" + QString(kServerName) + ".json";
++
++   // Publish discovery info. Written atomically and 0600: the token is the
++   // only thing standing between a local process and control of this app.
++   QJsonObject info;
++   info["v"]         = kProtocolVersion;
++   info["pid"]       = (qint64)QCoreApplication::applicationPid();
++   info["endpoint"]  = endpoint;
++   info["token"]     = m_token;
++   info["startedAt"] = m_startedAt;
++
++   QJsonArray cmds;
++   QStringList allowed(allowedCommands().values());
++   allowed.sort();                       // stable output, QSet order is unspecified
++   for (const QString& c : allowed) cmds.append(c);
++   info["commands"] = cmds;
++
++   const QByteArray body =
++      QJsonDocument(info).toJson(QJsonDocument::Compact);
++
++   // Publish discovery info atomically. A fixed "<endpoint>.tmp" name is a
++   // local symlink target: a hostile same-user process could pre-place a link
++   // there and have us truncate a file it chose, and the window between
++   // write() and setPermissions() left the token briefly world-readable.
++   // QTemporaryFile gives us an unpredictable name and 0600 from creation;
++   // creating it in the same directory keeps the rename on one filesystem
++   // (atomic), so the endpoint is never observed half-written.
++   const QFile::Permissions ownerOnly(QFile::ReadOwner | QFile::WriteOwner);
++   QTemporaryFile f(m_endpointPath + ".XXXXXX");
++   f.setAutoRemove(true);
++   if (!f.open()) {
++      if (error) *error = QString("cannot create discovery file in %1")
++                             .arg(dir);
++      stop();                       // bound but unpublished - do not half-start
++      return false;
++   }
++   // Do not rely on the template's default mode: tighten it explicitly before
++   // any secret bytes hit disk.
++   f.setPermissions(ownerOnly);
++   if (f.write(body) != body.size() || f.write("\n") != 1 || !f.flush()) {
++      if (error) *error = QString("cannot write discovery file in %1").arg(dir);
++      stop();
++      return false;
++   }
++   f.close();
++   // Drop a stale endpoint left by a crashed instance so a normal restart is
++   // not blocked. remove() unlinks the path itself; if it is a symlink planted
++   // by a hostile peer, only the link is removed, never its target.
++   QFile::remove(m_endpointPath);
++   // rename() is atomic within the same directory. Keep autoRemove effective
++   // for the temp name in case rename fails; on success the temp path no
++   // longer exists so autoRemove is a no-op.
++   if (!f.rename(m_endpointPath)) {
++      if (error) {
++         *error = QString("cannot rename discovery file to %1: %2")
++                     .arg(m_endpointPath).arg(f.errorString());
++      }
++      stop();
++      return false;
++   }
++   f.setAutoRemove(false);           // rename succeeded: we moved the file
++   QFile::setPermissions(m_endpointPath, ownerOnly);
++
++   return true;
++}
++
++
++void ControlServer::setAllowedOutputDirs(const QStringList& dirs)
++{
++   m_outputDirs.clear();
++   for (const QString& d : dirs) {
++      if (d.isEmpty()) continue;
++      // canonicalFilePath resolves symlinks; without it a link placed inside
++      // an allowed directory would let a write land anywhere.
++      m_outputDirs << QFileInfo(d).canonicalFilePath();
++   }
++}
++
++
++bool ControlServer::outputAllowed(const QString& path) const
++{
++   if (path.isEmpty() || m_outputDirs.isEmpty()) return false;
++
++   // A bare filename, nothing else. Rejecting separators here (rather than
++   // relying on the directory check below) is what stops "sub/x.png" from
++   // targeting a directory that does not exist, and stops a crafted name from
++   // exploiting any future leniency in the join.
++   if (path.contains('/') || path.contains('\\')) return false;
++   if (path.contains("..")) return false;
++
++   const QString target = QFileInfo(QDir::cleanPath(path)).absoluteFilePath();
++   const QString parent = QFileInfo(target).absolutePath();
++   const QString canonicalParent = QFileInfo(parent).canonicalFilePath();
++   const QString check = canonicalParent.isEmpty() ? parent : canonicalParent;
++
++   for (const QString& dir : m_outputDirs) {
++      if (check == dir) return true;
++   }
++   return false;
++}
++
++
++void ControlServer::stop()
++{
++   // Only unlink what this instance actually bound. Without the guard a second
++   // IQmol whose listen() failed would delete the *live* instance's socket on
++   // destruction, and a hand-written client with the right token would then
++   // start connecting to us instead of to the real owner.
++   if (!m_bound) return;
++
++   if (m_server) {
++      m_server->close();
++      delete m_server;
++      m_server = nullptr;
++   }
++   if (!m_socketPath.isEmpty()) {
++      QLocalServer::removeServer(m_socketPath);
++   }
++   if (!m_endpointPath.isEmpty()) {
++      QFile::remove(m_endpointPath);
++      m_endpointPath.clear();
++   }
++   m_buffers.clear();
++   m_bound = false;
++}
++
++
++bool ControlServer::isListening() const
++{
++   return m_server && m_server->isListening();
++}
++
++
++void ControlServer::onNewConnection()
++{
++   while (QLocalSocket* client = m_server->nextPendingConnection()) {
++      connect(client, &QLocalSocket::readyRead,
++              this, &ControlServer::onReadyRead);
++      connect(client, &QLocalSocket::disconnected,
++              this, &ControlServer::onDisconnected);
++      m_buffers.insert(client, QByteArray());
++   }
++}
++
++
++void ControlServer::onDisconnected()
++{
++   QLocalSocket* client = qobject_cast<QLocalSocket*>(sender());
++   if (!client) return;
++   m_buffers.remove(client);
++   client->deleteLater();
++}
++
++
++void ControlServer::onReadyRead()
++{
++   QLocalSocket* client = qobject_cast<QLocalSocket*>(sender());
++   if (!client) return;
++
++   if (!m_buffers.contains(client)) m_buffers.insert(client, QByteArray());
++   m_buffers[client].append(client->readAll());
++
++   // A slow or hostile writer must not grow the buffer without bound.
++   if (m_buffers[client].size() > kMaxFrameBytes) {
++      m_buffers[client].clear();
++      client->disconnectFromServer();
++      return;
++   }
++
++   bool gotOne = true;
++   while (gotOne) {
++      const QByteArray frame = takeFrame(client, gotOne);
++      // handleFrame may disconnect (bad token) and the socket then emits
++      // disconnected(); anything queued after that must not touch it again.
++      if (!gotOne || client->state() == QLocalSocket::UnconnectedState) break;
++      handleFrame(client, frame);
++   }
++}
++
++
++QByteArray ControlServer::takeFrame(QLocalSocket* client, bool& gotOne)
++{
++   QByteArray& buf = m_buffers[client];
++   const int nl = buf.indexOf('\n');
++   if (nl < 0) { gotOne = false; return QByteArray(); }
++   QByteArray frame = buf.left(nl);
++   buf.remove(0, nl + 1);
++   gotOne = true;
++   return frame;
++}
++
++
++bool ControlServer::authorised(const QJsonObject& req) const
++{
++   // Constant-time-ish compare is pointless against a local socket guarded by
++   // file permissions, but we still never compare against an empty token.
++   if (m_token.isEmpty()) return false;
++   return req.value("token").toString() == m_token;
++}
++
++
++void ControlServer::handleFrame(QLocalSocket* client, const QByteArray& raw)
++{
++   QJsonParseError parseError;
++   const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
++   // Best effort id so the client can correlate even a malformed reply. Keep the
++   // JSON type as sent: clients commonly use integers, and toString() would turn
++   // those into an empty string that no longer matches the request.
++   QJsonValue id = QJsonValue(QString());
++   if (doc.isObject()) {
++      const QJsonValue candidate(doc.object().value("id"));
++      // An object/array id would make every reply bigger than the request;
++      // fall back to null so the client still gets a well-formed answer.
++      if (candidate.isString() || candidate.isDouble() || candidate.isBool() ||
++          candidate.isNull()) {
++         id = candidate;
++      }
++   }
++
++   if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
++      reject(client, id, "BAD_JSON", "request is not a JSON object");
++      return;
++   }
++
++   const QJsonObject req = doc.object();
++
++   if (req.value("v").toInt() != kProtocolVersion) {
++      reject(client, id, "BAD_VERSION",
++             QString("protocol version must be %1").arg(kProtocolVersion));
++      return;
++   }
++
++   // Rule 4: no response at all for unauthorised frames. An unauthenticated
++   // local process learns nothing - not even that we exist.
++   if (!authorised(req)) {
++      client->disconnectFromServer();
++      return;
++   }
++
++   const QString cmd = req.value("cmd").toString();
++   if (!allowedCommands().contains(cmd)) {
++      reject(client, id, "BAD_COMMAND", "command not supported");
++      return;
++   }
++
++   emit commandReceived(client, req);
++}
++
++
++void ControlServer::reject(QLocalSocket* client, const QJsonValue& id,
++                           const QString& code, const QString& message)
++{
++   QJsonObject err;
++   err["code"]    = code;
++   err["message"] = message;
++
++   QJsonObject res;
++   res["v"]  = kProtocolVersion;
++   res["id"] = id;
++   res["ok"] = false;
++   res["error"] = err;
++
++   sendResponse(client, res);
++}
++
++
++void ControlServer::sendResponse(QLocalSocket* client, const QJsonObject& response)
++{
++   if (!client) return;
++   const QByteArray out =
++      QJsonDocument(response).toJson(QJsonDocument::Compact) + "\n";
++   client->write(out);
++   client->flush();
++}
++
++} // end namespace IQmol
+diff --git a/src/Main/ControlServer.h b/src/Main/ControlServer.h
+new file mode 100644
+index 0000000..62bf3f1
+--- /dev/null
++++ b/src/Main/ControlServer.h
+@@ -0,0 +1,110 @@
++// ---------------------------------------------------------------------------
++//  ControlServer.h
++//
++//  A minimal, local-only control channel for IQmol.
++//
++//  Design constraints that shaped this file - do not "simplify" them away:
++//
++//   1. Local only. QLocalServer is a Unix domain socket on Linux/macOS and a
++//      named pipe on Windows. Nothing here binds a TCP port, so nothing here
++//      is reachable from the network.
++//
++//   2. Token gated. A random token is generated per process and written to a
++//      0600 file. A client that cannot read that file cannot talk to us.
++//
++//   3. This class knows NOTHING about molecules, viewers or layers. It parses
++//      frames, rejects anything off the whitelist, and emits a signal. Every
++//      real action lives in the owner (IQmolApplication). That keeps the
++//      blast radius of this patch to one signal connection.
++//
++//   4. Whitelist, not reflection. Unknown commands are dropped silently. We
++//      deliberately do not tell the client which commands exist.
++//
++//  Wire protocol (newline-delimited JSON, one object per line):
++//
++//      -> {"v":1,"id":"<uuid>","token":"<hex>","cmd":"load","args":{...}}
++//      <- {"v":1,"id":"<uuid>","ok":true,"result":{...}}
++//      <- {"v":1,"id":"<uuid>","ok":false,"error":{"code":"...","message":"..."}}
++//
++//  Namespace matches IQmol3. If your fork renamed it, adjust consistently.
++// ---------------------------------------------------------------------------
++
++#ifndef IQMOL_CONTROLSERVER_H
++#define IQMOL_CONTROLSERVER_H
++
++#include <QFileInfo>
++#include <QHash>
++#include <QJsonObject>
++#include <QObject>
++#include <QSet>
++#include <QString>
++#include <QStringList>
++
++class QLocalServer;
++class QLocalSocket;
++
++namespace IQmol {
++
++class ControlServer : public QObject
++{
++   Q_OBJECT
++
++   public:
++      explicit ControlServer(QObject* parent = nullptr);
++      ~ControlServer() override;
++
++      // Bring the channel up. Returns false (with a reason) rather than
++      // throwing - a failed control channel must never stop IQmol starting.
++      bool start(QString* error = nullptr);
++      void stop();
++      bool isListening() const;
++
++      // Discovery: clients read this file to find us.
++      QString endpointPath() const { return m_endpointPath; }
++      QString socketPath()   const { return m_socketPath; }
++      QString token()        const { return m_token; }
++      QString startedAt()    const { return m_startedAt; }
++
++      // Confinement for the commands that WRITE files (snapshot). An empty
++      // list refuses every write, which is the safe default before the owner
++      // has configured one. Symlinks are resolved, so a link inside an
++      // allowed directory cannot be used to escape it.
++      void setAllowedOutputDirs(const QStringList& dirs);
++      bool outputAllowed(const QString& path) const;
++
++      // The owner calls this once it has finished handling a request.
++      void sendResponse(QLocalSocket* client, const QJsonObject& response);
++
++      // Commands accepted by this revision of the skeleton.
++      static QSet<QString> allowedCommands();
++
++   signals:
++      // Emitted only for whitelisted, token-valid requests.
++      void commandReceived(QLocalSocket* client, QJsonObject request);
++
++   private slots:
++      void onNewConnection();
++      void onReadyRead();
++      void onDisconnected();
++
++   private:
++      QByteArray takeFrame(QLocalSocket*, bool& gotOne);
++      void handleFrame(QLocalSocket*, const QByteArray& raw);
++      void reject(QLocalSocket*, const QJsonValue& id, const QString& code,
++                  const QString& message);
++      bool authorised(const QJsonObject&) const;
++      bool m_bound;          // did THIS instance bind the socket (see stop())
++      QString runtimeDir() const;
++
++      QLocalServer* m_server;
++      QString m_socketPath;
++      QString m_endpointPath;
++      QString m_token;
++      QString m_startedAt;
++      QStringList m_outputDirs;
++      QHash<QLocalSocket*, QByteArray> m_buffers;
++};
++
++} // end namespace IQmol
++
++#endif // IQMOL_CONTROLSERVER_H
+diff --git a/src/Main/IQmolApplication.C b/src/Main/IQmolApplication.C
+index e9ea52f..6fbd18c 100644
+--- a/src/Main/IQmolApplication.C
++++ b/src/Main/IQmolApplication.C
+@@ -22,17 +22,36 @@
+ 
+ #include "IQmolApplication.h"
+ #include "MainWindow.h"
++#include "ControlServer.h"
++#include "ViewerModel.h"
++#include "Layer/Layer.h"
++#include "Layer/FrequenciesLayer.h"
++#include "Layer/GeometryListLayer.h"
++#include "Layer/MolecularSurfacesLayer.h"
++#include "Layer/SurfaceLayer.h"
++#include "Data/SurfaceInfo.h"
++#include "Data/SurfaceType.h"
+ #include "JobMonitor.h"
+ #include "ServerRegistry.h"
+ #include "Preferences.h"
+ #include "QMsgBox.h"
+ #include "QsLog.h"
+ #include <QDir>
++#include <QProcess>
++#include <QCoreApplication>
+ #include <QString>
+ #include <QLibrary>
+ #include <QMessageBox>
+ #include <QFileOpenEvent>
++#include <QFileInfo>
++#include <QEventLoop>
++#include <QJsonArray>
++#include <QJsonObject>
++#include <QRegularExpression>
++#include <QStandardPaths>
++#include <QLocalSocket>
+ #include <QSplashScreen>
++#include <QTimer>
+ #include <QTranslator>
+ #include <QLibraryInfo>
+ #include <QLocale>
+@@ -49,7 +68,8 @@ namespace IQmol {
+ IQmolApplication::IQmolApplication(int &argc, char **argv )
+   : QApplication(argc, argv), m_splashScreen(0), m_qtTranslator(0), m_appTranslator(0),
+     m_unhandledException(QMessageBox::Critical, "IQmol", "IQmol encountered an exception.\n"
+-    "See log file for details.", QMessageBox::Abort)
++    "See log file for details.", QMessageBox::Abort),
++    m_controlServer(0), m_controlBusy(false)
+     
+ {
+    setOrganizationDomain("iqmol.org");
+@@ -63,10 +83,691 @@ IQmolApplication::IQmolApplication(int &argc, char **argv )
+          Preferences::JobMonitorList(QVariantList());
+       }
+   }
++   // The control channel must never prevent IQmol from starting, so any
++   // failure here is logged and ignored.
++   startControlServer();
+    // Can't log anything yet as the logger hasn't been initialized
+ }
+ 
+ 
++void IQmolApplication::startControlServer()
++{
++   if (qEnvironmentVariableIsSet("IQMOL_NO_CONTROL")) {
++      qDebug() << "[control] disabled by IQMOL_NO_CONTROL";
++      return;
++   }
++
++   m_controlServer = new ControlServer(this);
++   connect(m_controlServer, &ControlServer::commandReceived,
++      this, &IQmolApplication::onControlCommand);
++
++   QString error;
++   if (!m_controlServer->start(&error)) {
++      qDebug() << "[control] unavailable:" << error;
++      delete m_controlServer;
++      m_controlServer = 0;
++      return;
++   }
++   qDebug() << "[control] listening, endpoint:" << m_controlServer->endpointPath();
++}
++
++
++namespace {
++
++   // How long a "load" request waits for the parser to finish before giving
++   // up. Parsing happens on a background task, so the reply cannot be sent
++   // synchronously.
++   const int kLoadTimeoutMs = 20000;
++
++   MainWindow* findMainWindow()
++   {
++      for (QWidget* widget : QApplication::topLevelWidgets()) {
++         MainWindow* mw(qobject_cast<MainWindow*>(widget));
++         if (mw) return mw;
++      }
++      return 0;
++   }
++
++   // Nested: layers live several levels below the system root (Molecule ->
++   // MolecularSurfaces -> Surface), so Children alone is not enough.
++   const unsigned kSceneLayers = Layer::Children | Layer::Nested;
++
++   QJsonArray describeSurfaces(MainWindow* mw)
++   {
++      QJsonArray out;
++      QList<Layer::Surface*> surfaces(
++         mw->viewerModel().controlFindLayers<Layer::Surface>(kSceneLayers));
++      for (Layer::Surface* s : surfaces) {
++         QJsonObject o;
++         o["name"]        = s->text();                       // translated
++         o["key"]         = s->data(Qt::UserRole).toString(); // stable English key
++         o["visible"]     = (s->checkState() == Qt::Checked);
++         o["area"]        = s->surfaceArea();
++         o["signed"]      = s->surfaceSigned();
++         o["hasProperty"] = s->surfaceHasProperty();
++         out.append(o);
++      }
++      return out;
++   }
++
++   QMap<QString, Data::SurfaceType::Kind> surfaceKinds()
++   {
++      QMap<QString, Data::SurfaceType::Kind> kinds;
++      kinds["vdw"]         = Data::SurfaceType::VanDerWaals;
++      kinds["promolecule"] = Data::SurfaceType::Promolecule;
++      kinds["sid"]         = Data::SurfaceType::SID;
++      return kinds;
++   }
++
++}
++
++
++void IQmolApplication::onControlCommand(QLocalSocket* client, QJsonObject const& request)
++{
++   const QString     cmd (request.value("cmd").toString());
++   // id 由客户端定义，按要求原样回显。历史实现用 toString()，客户端若传数字
++   // 就会回成空串、无法与请求配对，故保留 QJsonValue 的原始类型。
++   const QJsonValue  idValue(request.value("id"));
++   const QJsonValue  id(idValue.isUndefined() ? QJsonValue(QString()) : idValue);
++   const QJsonObject args(request.value("args").toObject());
++
++   auto respond = [&](QJsonObject const& result) {
++      QJsonObject res;
++      res["v"]      = 1;
++      res["id"]     = id;
++      res["ok"]     = true;
++      res["result"] = result;
++      m_controlServer->sendResponse(client, res);
++   };
++
++   auto fail = [&](QString const& code, QString const& message) {
++      QJsonObject err;
++      err["code"]    = code;
++      err["message"] = message;
++
++      QJsonObject res;
++      res["v"]     = 1;
++      res["id"]    = id;
++      res["ok"]    = false;
++      res["error"] = err;
++      m_controlServer->sendResponse(client, res);
++   };
++
++   // "load" runs a nested event loop while the parser works. Refuse anything
++   // that arrives meanwhile rather than re-entering.
++   if (m_controlBusy) {
++      fail("BUSY", "another command is being processed");
++      return;
++   }
++
++   if (cmd == "ping") {
++      QJsonObject result;
++      result["pong"] = true;
++      respond(result);
++      return;
++   }
++
++   if (cmd == "state") {
++      QJsonObject scene;
++      MainWindow* mw(findMainWindow());
++      if (mw) {
++         scene["molecules"] = mw->viewerModel().moleculeList(false).size();
++         // "state" is a polling command; only the count is needed here. Going
++         // through describeSurfaces() would build a full 8-field JSON object per
++         // surface (incl. surfaceArea()/surfaceSigned() computations) just to
++         // discard it. Count the layers directly; describeSurfaces() stays the
++         // source of truth for "listSurfaces"/"surface".
++         scene["surfaces"]  = mw->viewerModel()
++            .controlFindLayers<Layer::Surface>(kSceneLayers).size();
++         scene["tracks"]    = mw->viewerModel()
++            .controlFindLayers<Layer::GeometryList>(kSceneLayers).size();
++         scene["animating"] = mw->viewer() ? mw->viewer()->animationIsStarted() : false;
++      }else {
++         scene["windowReady"] = false;
++      }
++
++      QJsonObject result;
++      result["pid"]      = (qint64)QCoreApplication::applicationPid();
++      result["version"]  = IQMOL_VERSION_STR;
++      result["tag"]      = IQMOL_GIT_VERSION;
++      result["packageVersion"] = QString(IQMOL_PACKAGE_VERSION);
++      result["startedAt"] = m_controlServer->startedAt();
++      // QSet iteration order is unspecified; sort so callers can diff/assert.
++      QStringList commands(m_controlServer->allowedCommands().values());
++      commands.sort();
++      result["commands"] = QJsonArray::fromStringList(commands);
++      result["scene"]    = scene;
++      respond(result);
++      return;
++   }
++
++   if (cmd == "load") {
++      const QString path(args.value("path").toString());
++      if (path.isEmpty()) {
++         fail("BAD_ARGS", "path required");
++         return;
++      }
++
++      QFileInfo info(path);
++      if (!info.exists()) {
++         fail("LOAD_FAILED", QString("no such file: %1").arg(path));
++         return;
++      }
++      if (!info.isFile()) {
++         fail("LOAD_FAILED", QString("not a regular file: %1").arg(path));
++         return;
++      }
++
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++
++      // replace=true clears the scene first. Native MainWindow::open() appends
++      // a System and hides the previous one, so repeated loads otherwise leave
++      // a blank blue viewport - the single most common batch-render failure.
++      const bool replace(args.value("replace").toBool(false));
++      int cleared(0);
++      if (replace) {
++         // The scene tree holds Layer::Molecule directly under the root;
++         // systemList() is usually empty, so clear by molecule instead.
++         auto molecules(mw->viewerModel().moleculeList(false));
++         for (auto m : molecules) mw->viewerModel().removeMolecule(m);
++         cleared = molecules.size();
++      }
++
++      m_controlBusy = true;
++
++      bool opened(false);
++      QEventLoop loop;
++      QMetaObject::Connection conn = QObject::connect(&mw->viewerModel(),
++         &ViewerModel::fileOpened, &loop, [&loop, &opened]() {
++            opened = true; loop.quit();
++         });
++      QTimer::singleShot(kLoadTimeoutMs, &loop, SLOT(quit()));
++
++      mw->open(info.absoluteFilePath());
++      loop.exec();
++      // The loop can be left by the timeout with the file still parsing; drop
++      // the connection so a later success does not fire into a dead lambda.
++      QObject::disconnect(conn);
++
++      m_controlBusy = false;
++
++      if (!opened) {
++         fail("LOAD_FAILED", "the file did not open within the time limit");
++         return;
++      }
++
++      QJsonObject result;
++      result["path"]      = info.absoluteFilePath();
++      result["loaded"]    = true;
++      result["replaced"]  = replace;
++      result["cleared"]   = cleared;
++      result["molecules"] = mw->viewerModel().moleculeList(false).size();
++      respond(result);
++      return;
++   }
++
++   // Snapshot: render the current scene to an image inside a confined directory.
++   // Only the file name is taken from the request, never a path - the channel
++   // must not be able to write anywhere the user did not already own.
++   if (cmd == "snapshot") {
++      MainWindow* mw(findMainWindow());
++      if (!mw || !mw->viewer()) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++
++      const QJsonValue outValue(args.value("out"));
++      if (!outValue.isUndefined() && !outValue.isString()) {
++         fail("BAD_ARGS", "out must be a string");
++         return;
++      }
++      QString name(outValue.toString());
++      if (name.isEmpty()) name = "snapshot.png";
++      name = QFileInfo(name).fileName();            // drop any directory part
++      // The channel is reachable by every process of this user; restrict the
++      // name so one of them cannot clobber files the user made by hand.
++      static const QRegularExpression allowedName(
++         QStringLiteral("^[A-Za-z0-9][A-Za-z0-9._-]{0,59}\\.(png|jpg)$"),
++         QRegularExpression::CaseInsensitiveOption);
++      if (!allowedName.match(name).hasMatch()) {
++         name += ".png";
++         if (!allowedName.match(name).hasMatch()) {
++            fail("BAD_ARGS",
++                 "out must be 1-60 chars of [A-Za-z0-9._-] followed by .png or .jpg");
++            return;
++         }
++      }
++
++      // A non-numeric width/height would silently fall back to 0 and then be
++      // clamped to 64, so reject it explicitly instead.
++      for (const char* key : {"width", "height"}) {
++         const QJsonValue v(args.value(key));
++         if (!v.isUndefined() && !v.isDouble()) {
++            fail("BAD_ARGS", QString("%1 must be a number").arg(key));
++            return;
++         }
++      }
++      const int width (qBound(64, args.value("width").toInt(1200), 4096));
++      const int height(qBound(64, args.value("height").toInt(900), 4096));
++
++      QDir dir(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
++               .filePath("iqmol-snapshots"));
++      if (!dir.exists() && !dir.mkpath(".")) {
++         fail("SNAPSHOT_FAILED", QString("cannot create %1").arg(dir.absolutePath()));
++         return;
++      }
++
++      const QString path(dir.filePath(name));
++      QFile::remove(path);
++      mw->viewer()->saveImage(path, QSize(width, height), 96, 4);
++
++      QFileInfo out(path);
++      if (!out.exists() || out.size() == 0) {
++         fail("SNAPSHOT_FAILED", "the renderer produced no image");
++         return;
++      }
++
++      QJsonObject result;
++      result["path"]   = out.absoluteFilePath();
++      result["width"]  = width;
++      result["height"] = height;
++      result["bytes"]  = (qint64)out.size();
++      respond(result);
++      return;
++   }
++
++   // ------------------------------------------------------------------
++   // Animation. There is no global "animator()" - animators are pushed into
++   // Viewer::m_animatorList by Frequency/GeometryList layers through the
++   // viewerModel's pushAnimators signal. So the honest way to control them is
++   // to drive those layers, and let them start/stop the QGLViewer timer.
++   // ------------------------------------------------------------------
++   if (cmd == "play" || cmd == "pause" || cmd == "stop") {
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++
++      // Optional "track" selects one GeometryList instead of driving every
++      // animation layer in the scene.
++      const QJsonValue trackValue(args.value("track"));
++      if (!trackValue.isUndefined() && !trackValue.isDouble()) {
++         fail("BAD_ARGS", "track must be an integer");
++         return;
++      }
++      const bool singleTrack(!trackValue.isUndefined());
++      const int track(trackValue.toInt(0));
++
++      const bool enable(cmd == "play");
++      int affected(0);
++
++      QList<Layer::Frequencies*> freqLayers(
++         mw->viewerModel().controlFindLayers<Layer::Frequencies>(kSceneLayers));
++      // A track selector refers to a GeometryList only; leave frequency
++      // animations alone in that case.
++      if (!singleTrack) {
++         for (Layer::Frequencies* f : freqLayers) {
++            f->setPlay(enable);
++            if (cmd == "stop") f->clearActiveMode();
++            ++affected;
++         }
++      }
++
++      // GeometryList::setPlay/resetGeometry are protected slots; the meta
++      // object ignores access control, so invoke by name rather than casting.
++      QList<Layer::GeometryList*> geomLists(
++         mw->viewerModel().controlFindLayers<Layer::GeometryList>(kSceneLayers));
++      if (singleTrack) {
++         if (track < 0 || track >= geomLists.size()) {
++            fail("BAD_ARGS", QString("track must be 0..%1")
++                                .arg(geomLists.size() - 1));
++            return;
++         }
++         Layer::GeometryList* g(geomLists.at(track));
++         QMetaObject::invokeMethod(g, "setPlay", Q_ARG(bool, enable));
++         if (cmd == "stop") QMetaObject::invokeMethod(g, "resetGeometry");
++         ++affected;
++      }else {
++         for (Layer::GeometryList* g : geomLists) {
++            QMetaObject::invokeMethod(g, "setPlay", Q_ARG(bool, enable));
++            if (cmd == "stop") QMetaObject::invokeMethod(g, "resetGeometry");
++            ++affected;
++         }
++      }
++
++      // play is started by the layers' pushAnimators(); but QGLViewer only
++      // stops its timer when the last animator is popped. If several layers
++      // are animating, pause must stop the loop explicitly.
++      if (mw->viewer() && !enable) mw->viewer()->stopAnimation();
++
++      QJsonObject result;
++      result["playing"]     = enable;
++      result["animations"]  = affected;
++      result["timer"]       = mw->viewer() ? mw->viewer()->animationIsStarted() : false;
++      result["singleTrack"] = singleTrack;
++      if (singleTrack) result["track"] = track;
++      if (affected == 0) {
++         result["hint"] = "no animation data in the current scene "
++                          "(needs a frequency calculation or a geometry trajectory)";
++      }
++      respond(result);
++      return;
++   }
++
++   // frame: setCurrentGeometry() indexes the GeometryList's child rows, so
++   // rowCount() (not the data list size) is the valid index space here.
++   // Without "n" this is a read-only query that reports every trajectory.
++   if (cmd == "frame") {
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++      const QJsonValue nValue(args.value("n"));
++      const bool setFrame(!nValue.isUndefined());
++      if (setFrame && !nValue.isDouble()) {
++         fail("BAD_ARGS", "n must be an integer");
++         return;
++      }
++      const QJsonValue trackValue(args.value("track"));
++      if (!trackValue.isUndefined() && !trackValue.isDouble()) {
++         fail("BAD_ARGS", "track must be an integer");
++         return;
++      }
++      const int track(qBound(0, trackValue.toInt(0), 10000));
++
++      QList<Layer::GeometryList*> geomLists(
++         mw->viewerModel().controlFindLayers<Layer::GeometryList>(kSceneLayers));
++      if (geomLists.isEmpty()) {
++         fail("NO_FRAMES", "current scene has no geometry trajectory");
++         return;
++      }
++
++      QJsonArray tracks;
++      for (Layer::GeometryList* gl : geomLists) tracks.append(gl->rowCount());
++
++      QJsonObject result;
++      result["tracks"] = tracks;
++      result["count"]  = tracks.size();
++      if (!setFrame) { respond(result); return; }
++
++      if (track >= geomLists.size()) {
++         fail("BAD_ARGS", QString("track must be 0..%1")
++                             .arg(geomLists.size() - 1));
++         return;
++      }
++      Layer::GeometryList* g(geomLists.at(track));
++      const int count(g->rowCount());
++      if (count == 0) {
++         fail("NO_FRAMES", "geometry trajectory is empty");
++         return;
++      }
++      const int requested(nValue.toInt());
++      const int frame(qBound(0, requested, count - 1));
++      g->setCurrentGeometry((unsigned)frame);
++
++      result["track"]     = track;
++      result["frame"]     = frame;
++      result["frames"]    = count;
++      result["requested"] = requested;
++      if (frame != requested) result["clamped"] = true;
++      respond(result);
++      return;
++   }
++
++   if (cmd == "listSurfaces") {
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++      QJsonArray surfaces(describeSurfaces(mw));
++      QJsonObject result;
++      result["surfaces"] = surfaces;
++      result["count"]    = surfaces.size();
++      respond(result);
++      return;
++   }
++
++   // surface: the three pseudo densities that need no external cube/grid data.
++   // Orbital/density surfaces require a Grid evaluator and stay unsupported.
++   if (cmd == "surface") {
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++      const QString type(args.value("type").toString().toLower());
++      const QMap<QString, Data::SurfaceType::Kind> kinds(surfaceKinds());
++      if (!kinds.contains(type)) {
++         fail("BAD_ARGS", "type must be one of vdw, promolecule, sid "
++                          "(orbital/density need grid data and are unsupported)");
++         return;
++      }
++      for (const char* key : {"quality", "iso"}) {
++         if (!args.value(key).isUndefined() && !args.value(key).isDouble()) {
++            fail("BAD_ARGS", QString("%1 must be a number").arg(key));
++            return;
++         }
++      }
++      const unsigned quality(static_cast<unsigned>(
++         qBound(0, args.value("quality").toInt(3), 5)));
++      const double iso(args.value("iso").toDouble(0.02));
++
++      QList<Layer::MolecularSurfaces*> parents(
++         mw->viewerModel().controlFindLayers<Layer::MolecularSurfaces>(kSceneLayers));
++      if (parents.isEmpty()) {
++         fail("NO_SURFACE_LAYER", "no molecule with atoms in the current scene");
++         return;
++      }
++
++      Data::SurfaceInfo info(Data::SurfaceType(kinds.value(type)), quality, iso);
++      m_controlBusy = true;
++      parents.first()->requestSurface(info);
++      m_controlBusy = false;
++
++      QJsonArray surfaces(describeSurfaces(mw));
++      QJsonObject result;
++      result["type"]     = type;
++      result["quality"]  = static_cast<int>(quality);
++      result["iso"]      = iso;
++      result["count"]    = surfaces.size();
++      result["surfaces"] = surfaces;
++      respond(result);
++      return;
++   }
++
++   // ------------------------------------------------------------------
++   // clear: native MainWindow::open() appends a System and hides the previous
++   // one, so repeated loads end up with a blank viewport. removeSystem() is
++   // the same Command the GUI uses, so undo and the model tree stay valid.
++   // ------------------------------------------------------------------
++   if (cmd == "clear") {
++      MainWindow* mw(findMainWindow());
++      if (!mw) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++      // The scene tree holds Layer::Molecule directly under the root; there
++      // is usually no Layer::System node, so systemList() comes back empty.
++      auto molecules(mw->viewerModel().moleculeList(false));
++      for (auto m : molecules) mw->viewerModel().removeMolecule(m);
++      QJsonObject result;
++      result["cleared"]   = molecules.size();
++      result["molecules"] = mw->viewerModel().moleculeList(false).size();
++      respond(result);
++      return;
++   }
++
++   // ------------------------------------------------------------------
++   // render / movie: walk a GeometryList and save each frame with the exact
++   // same saveImage() path snapshot uses. Everything lands in a confined
++   // $TMPDIR/iqmol-renders/<prefix>/ directory; movie additionally pipes the
++   // sequence through ffmpeg (optional tool, absent -> MOVIE_FAILED).
++   // ------------------------------------------------------------------
++   if (cmd == "render" || cmd == "movie") {
++      MainWindow* mw(findMainWindow());
++      if (!mw || !mw->viewer()) {
++         fail("NOT_READY", "main window is not up yet, retry in a moment");
++         return;
++      }
++      for (const char* key : {"from", "to", "track", "width", "height", "fps"}) {
++         const QJsonValue v(args.value(key));
++         if (!v.isUndefined() && !v.isDouble()) {
++            fail("BAD_ARGS", QString("%1 must be a number").arg(key));
++            return;
++         }
++      }
++      const QJsonValue prefixValue(args.value("prefix"));
++      if (!prefixValue.isUndefined() && !prefixValue.isString()) {
++         fail("BAD_ARGS", "prefix must be a string");
++         return;
++      }
++      QString prefix(prefixValue.toString("frame"));
++      prefix = QFileInfo(prefix).fileName();
++      static const QRegularExpression allowedPrefix(
++         QStringLiteral("^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"));
++      if (!allowedPrefix.match(prefix).hasMatch()) {
++         fail("BAD_ARGS", "prefix must be 1-40 chars of [A-Za-z0-9_-]");
++         return;
++      }
++
++      const int track(qMax(0, args.value("track").toInt(0)));
++      QList<Layer::GeometryList*> geomLists(
++         mw->viewerModel().controlFindLayers<Layer::GeometryList>(kSceneLayers));
++      if (geomLists.isEmpty()) {
++         fail("NO_FRAMES", "current scene has no geometry trajectory");
++         return;
++      }
++      if (track >= geomLists.size()) {
++         fail("BAD_ARGS", QString("track must be 0..%1")
++                             .arg(geomLists.size() - 1));
++         return;
++      }
++      Layer::GeometryList* g(geomLists.at(track));
++      const int count(g->rowCount());
++      if (count == 0) {
++         fail("NO_FRAMES", "geometry trajectory is empty");
++         return;
++      }
++
++      int from(qBound(0, args.value("from").toInt(0), count - 1));
++      int to  (qBound(0, args.value("to").toInt(count - 1), count - 1));
++      if (to < from) { int t(from); from = to; to = t; }
++      if (to - from > 299) {
++         fail("BAD_ARGS", "at most 300 frames per request");
++         return;
++      }
++      const int width (qBound(64, args.value("width").toInt(800), 4096));
++      const int height(qBound(64, args.value("height").toInt(600), 4096));
++      const int fps   (qBound(1, args.value("fps").toInt(12), 60));
++
++      QDir dir(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
++               .filePath("iqmol-renders/" + prefix));
++      if (!dir.exists() && !dir.mkpath(".")) {
++         fail("RENDER_FAILED", QString("cannot create %1").arg(dir.absolutePath()));
++         return;
++      }
++      for (const QString& old :
++           dir.entryList(QStringList() << (prefix + "_*.png"), QDir::Files)) {
++         QFile::remove(dir.filePath(old));
++      }
++
++      m_controlBusy = true;   // keep a second request out while we drive frames
++      QJsonArray frames;
++      int index(0);
++      for (int f = from; f <= to; ++f, ++index) {
++         g->setCurrentGeometry((unsigned)f);
++         QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
++         QString name(QString("%1_%2.png").arg(prefix)
++                      .arg(index, 4, 10, QChar('0')));
++         QString path(dir.filePath(name));
++         QFile::remove(path);
++         mw->viewer()->saveImage(path, QSize(width, height), 96, 4);
++         QFileInfo out(path);
++         if (!out.exists() || out.size() == 0) {
++            m_controlBusy = false;
++            fail("RENDER_FAILED", QString("no image for frame %1").arg(f));
++            return;
++         }
++         QJsonObject o;
++         o["frame"] = f;
++         o["index"] = index;
++         o["file"]  = out.absoluteFilePath();
++         o["bytes"] = (qint64)out.size();
++         frames.append(o);
++      }
++      g->setCurrentGeometry((unsigned)from);
++      m_controlBusy = false;
++
++      QJsonObject result;
++      result["prefix"] = prefix;
++      result["track"]  = track;
++      result["from"]   = from;
++      result["to"]     = to;
++      result["count"]  = frames.size();
++      result["width"]  = width;
++      result["height"] = height;
++      result["dir"]    = dir.absolutePath();
++      result["frames"] = frames;
++
++      if (cmd == "movie") {
++         const QString outPath(dir.filePath(prefix + ".mp4"));
++         // Minimal ffmpeg builds (containers, CI images) often ship without
++         // libx264. Try H.264 first, then fall back to the universally
++         // available MPEG-4 Part 2 codec in the same mp4 container.
++         const QStringList codecs(QStringList() << "libx264" << "mpeg4");
++         bool ok(false);
++         QString errors;
++         QString used;
++         for (const QString& codec : codecs) {
++            QFile::remove(outPath);
++            QProcess ffmpeg;
++            QStringList fargs;
++            fargs << "-y" << "-loglevel" << "error"
++                  << "-framerate" << QString::number(fps)
++                  << "-start_number" << "0"
++                  << "-i" << dir.filePath(prefix + "_%04d.png")
++                  << "-c:v" << codec << "-pix_fmt" << "yuv420p"
++                  << "-vf" << "scale=trunc(iw/2)*2:trunc(ih/2)*2"
++                  << outPath;
++            ffmpeg.start("ffmpeg", fargs);
++            const bool ran(ffmpeg.waitForStarted(5000) &&
++                           ffmpeg.waitForFinished(180000) &&
++                           ffmpeg.exitStatus() == QProcess::NormalExit &&
++                           ffmpeg.exitCode() == 0);
++            errors += QString::fromUtf8(ffmpeg.readAllStandardError());
++            QFileInfo candidate(outPath);
++            if (ran && candidate.exists() && candidate.size() > 0) {
++               ok = true;
++               used = codec;
++               break;
++            }
++         }
++         QFileInfo movie(outPath);
++         if (!ok || !movie.exists() || movie.size() == 0) {
++            fail("MOVIE_FAILED", QString("ffmpeg failed: %1")
++               .arg(errors.trimmed()));
++            return;
++         }
++         result["movie"] = movie.absoluteFilePath();
++         result["bytes"] = (qint64)movie.size();
++         result["fps"]   = fps;
++         result["codec"] = used;
++      }
++      respond(result);
++      return;
++   }
++
++   fail("NOT_IMPLEMENTED", "this command is not wired up in this build");
++}
++
++
+ void IQmolApplication::loadTranslations()
+ {
+    // 计算目标 locale。三态偏好(见 Preferences::Language 注释):
+diff --git a/src/Main/IQmolApplication.h b/src/Main/IQmolApplication.h
+index 4ee8cb9..905b80a 100644
+--- a/src/Main/IQmolApplication.h
++++ b/src/Main/IQmolApplication.h
+@@ -25,15 +25,19 @@
+ #include <QApplication>
+ #include <QMessageBox>
+ #include <QEvent>
++#include <QJsonObject>
+ #include <QStringList>
+ #include <QTranslator>
+ 
+ 
+ class QSplashScreen;
++class QLocalSocket;
+ 
+ 
+ namespace IQmol {
+ 
++   class ControlServer;
++
+    /// QApplication subclassed to handle QFileOpenEvents for Mac.
+    class IQmolApplication : public QApplication {
+ 
+@@ -58,10 +62,14 @@ namespace IQmol {
+       private:
+          void initOpenBabel();
+          void loadTranslations();
++         void startControlServer();
++         void onControlCommand(QLocalSocket* client, QJsonObject const& request);
+          QSplashScreen* m_splashScreen;
+          QMessageBox    m_unhandledException;
+          QTranslator*   m_qtTranslator;
+          QTranslator*   m_appTranslator;
++         ControlServer* m_controlServer;
++         bool           m_controlBusy;
+    };
+ 
+ 
+diff --git a/src/Main/MainWindow.h b/src/Main/MainWindow.h
+index cee72d7..f06b689 100644
+--- a/src/Main/MainWindow.h
++++ b/src/Main/MainWindow.h
+@@ -81,6 +81,11 @@ namespace Gmx {
+          MainWindow(QWidget* parent = 0);
+          ~MainWindow();
+ 
++         /// Read-only access for the local control channel (src/Main/ControlServer.C).
++         ViewerModel& viewerModel() { return m_viewerModel; }
++         /// May be null until the window is fully constructed.
++         Viewer*      viewer()      { return m_viewer; }
++
+       Q_SIGNALS:
+          void recordingActive(bool);
+          void quit();

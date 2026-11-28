@@ -69,6 +69,7 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 PATCH_LANG="$REPO_DIR/patches/功能补丁-语言支持.patch"
 PATCH_NONMECH="$REPO_DIR/patches/功能补丁-非机械改动.patch"
 PATCH_UI="$REPO_DIR/patches/功能补丁-界面资源.patch"
+PATCH_CTRL="$REPO_DIR/patches/功能补丁-控制通道.patch"
 PATCH_BUILD="$REPO_DIR/patches/功能补丁-构建层.patch"
 RULES="$REPO_DIR/scripts/i18n/wrap_tr.rules"
 REPLAY="$REPO_DIR/scripts/i18n/replay_tr.py"
@@ -101,12 +102,15 @@ die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 #   避免构建产物/第三方子模块造成的噪声。
 #   ① 两个源码补丁 + 规则表              → 69 个 src/ 源码文件
 #   ② 界面资源补丁                       → 17 个 .ui + main.C + Math/CMakeLists 共 22 个
+#   ③.6 控制通道补丁                     → ControlServer.C/.h + IQmolApplication.C/.h
+#                                          + MainWindow.h + src/Main/CMakeLists.txt 共 6 个
 #   ③ 构建层补丁                         → CMakeLists.txt / README.md /
 #                                          .gitignore / CI 等（本次实测 4 个）
+#   注意：控制通道曾长期不在此清单内——2026-11-29 补齐，否则迁移丢失它 selfcheck 也不报。
 #-----------------------------------------------------------------------------
 migration_file_list() {
   {
-    grep -h '^+++ b/' "$PATCH_LANG" "$PATCH_NONMECH" "$PATCH_UI" "$PATCH_BUILD" 2>/dev/null \
+    grep -h '^+++ b/' "$PATCH_LANG" "$PATCH_NONMECH" "$PATCH_UI" "$PATCH_CTRL" "$PATCH_BUILD" 2>/dev/null \
       | sed -e 's|^+++ b/||' -e 's/[[:space:]].*$//'
     grep -v '^#' "$RULES" 2>/dev/null | cut -f1
   } | grep -v '^$' | sort -u
@@ -189,7 +193,7 @@ fi
 # 0. 前置检查
 #-----------------------------------------------------------------------------
 [ -d "$TARGET" ] || die "目标目录不存在: $TARGET"
-for f in "$PATCH_LANG" "$PATCH_NONMECH" "$PATCH_UI" "$PATCH_BUILD" "$RULES" "$REPLAY"; do
+for f in "$PATCH_LANG" "$PATCH_NONMECH" "$PATCH_UI" "$PATCH_CTRL" "$PATCH_BUILD" "$RULES" "$REPLAY"; do
   [ -f "$f" ] || die "缺少必要文件: $f"
 done
 
@@ -252,6 +256,18 @@ if [ -s "$PATCH_UI" ]; then
   echo "    涉及: $(grep '^+++ b/' "$PATCH_UI" | sed 's|^+++ b/||' | wc -l | tr -d ' ') 个文件（17 个 .ui + main.C + Math/CMakeLists.txt）"
 else
   echo "    [FAIL] 补丁为空（$PATCH_UI）"; FAIL=1
+fi
+
+info "③.6 预检 功能补丁-控制通道.patch"
+# 该补丁的 IQmolApplication.C 上下文基于「上游 + ① + ② + ③」的汉化态，
+# 不能在原始上游上独立 --check；这里确认文件非空、含 6 个文件、且带生成器。
+if [ -s "$PATCH_CTRL" ]; then
+  CN=$(grep -c '^+++ b/' "$PATCH_CTRL")
+  echo "    [ OK ] 补丁存在（$CN 个文件）"
+  echo "    注: 其上下文依赖 ①+②+③，须在 ③ 之后应用；生成脚本 scripts/gen_control_channel_patch.sh"
+  [ "$CN" -eq 6 ] || echo "    [WARN] 文件数不是 6，补丁可能过期，请重跑 gen_control_channel_patch.sh"
+else
+  echo "    [FAIL] 补丁为空（$PATCH_CTRL）"; FAIL=1
 fi
 
 info "④ 预检 功能补丁-构建层.patch"
@@ -325,6 +341,18 @@ else
   echo "    [WARN] 应用失败，已跳过。请按迁移指南「.ui 资源冲突」手工处理。"
 fi
 
+info "③.6 应用 功能补丁-控制通道.patch"
+# 控制通道是本项目自研功能，绝不能静默丢失。若上游改过 IQmolApplication.C
+# 导致上下文漂移而失败，必须显式告警：需按迁移指南重生成补丁。
+if git apply "$PATCH_CTRL"; then
+  echo "    完成（$(grep -c '^+++ b/' "$PATCH_CTRL") 个文件：控制通道全部源码）"
+else
+  echo "    [ERROR] 控制通道补丁应用失败！这通常意味着上游改过 IQmolApplication.C/.h。"
+  echo "            请重跑 bash scripts/gen_control_channel_patch.sh（在成果版上刷新基线），"
+  echo "            或按迁移指南手工合并控制代码，切勿跳过——否则控制通道会缺失。"
+  echo "            处置前请勿发布：selfcheck 现在会把该缺口列为不一致。"
+fi
+
 info "④ 应用 功能补丁-构建层.patch"
 if [ "${BUILD_WILL_FAIL:-0}" = "1" ]; then
   echo "    跳过 —— 预检已判定无法干净应用（上游可能改过 CMakeLists.txt）。"
@@ -379,7 +407,7 @@ fi
 echo
 echo "==================== 迁移完成 ===================="
 echo "  已应用: ① 语言支持补丁  ② tr() 重放  ③ 非机械改动补丁"
-echo "          ③.5 界面资源补丁  ④ 构建层补丁"
+echo "          ③.5 界面资源补丁  ③.6 控制通道补丁  ④ 构建层补丁"
 if [ "$DO_ASSETS" = "1" ]; then
   echo "  已同步: ⑤ translations/ share/ doc/ docs/ scripts/ resources/"
 else

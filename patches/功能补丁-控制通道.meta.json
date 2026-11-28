@@ -1,0 +1,14 @@
+{
+  "name": "功能补丁-控制通道",
+  "file": "patches/功能补丁-控制通道.patch",
+  "purpose": "在已完成汉化的上游树上注入本地控制通道全部源码：ControlServer.C/.h、IQmolApplication.C/.h 的控制分发代码、MainWindow.h 转发声明、src/Main/CMakeLists.txt 构建项。含 13 命令、token 认证、发现文件 0600 安全发布等全部后续修复。",
+  "category": "feature",
+  "based_on_upstream": "efafef4 (汉化态、控制通道前的本地基线；10c3398^)",
+  "apply_order": 5,
+  "applies_after": ["功能补丁-语言支持.patch", "功能补丁-非机械改动.patch", "功能补丁-界面资源.patch"],
+  "applies_before": ["功能补丁-构建层.patch"],
+  "covers_files": 6,
+  "verified": true,
+  "verification": "在 efafef4 的 6 个文件基线上 git apply --check + git apply 干净应用，结果与 HEAD blob 逐文件一致（9390b3c/84bf9fd/62bf3f1/6fbd18c/905b80a/f06b689）。生成方式见 scripts/gen_control_channel_patch.sh。",
+  "notes": "此补丁此前缺失，导致干净树迁移路线(B)会静默丢失整个控制通道且 selfcheck 仍报 100%。2026-11-29 补齐。须在 ③ 非机械改动之后应用（其 IQmolApplication.C 上下文基于汉化态）。"
+}

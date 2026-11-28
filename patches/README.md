@@ -14,7 +14,7 @@
 
 # patches/ 目录说明（上游升级迁移用）
 
-本目录下的补丁仅供**上游版本升级迁移**使用。四个补丁按序构成迁移的 ①②③③.5④ 步。
+本目录下的补丁仅供**上游版本升级迁移**使用。五个补丁按序构成迁移的 ①②③③.5③.6④ 步。
 
 ## 目录索引
 
@@ -24,9 +24,10 @@
 | （规则表，非补丁）`scripts/i18n/wrap_tr.rules` | ② | 487 条 / 58 文件 | tr() 包裹机械重放 |
 | [`功能补丁-非机械改动.patch`](功能补丁-非机械改动.patch) | ③ | 38 个文件 | 无法机械重放的源码逻辑改动 |
 | [`功能补丁-界面资源.patch`](功能补丁-界面资源.patch) | ③.5 | 22 个文件 | `.ui` 文本汉化 + 高分屏修正（**见下节**） |
+| [`功能补丁-控制通道.patch`](功能补丁-控制通道.patch) | ③.6 | 6 个文件 | 自研控制通道全部源码（`ControlServer.C/.h` 等，**见下节**） |
 | [`功能补丁-构建层.patch`](功能补丁-构建层.patch) | ④ | 4 个文件 | 构建体系 + 工程配置（**见下节**） |
 
-## 迁移四步（在干净上游树上）
+## 迁移五步（在干净上游树上）
 
 ```bash
 # ① 语言支持功能补丁（loadTranslations / Language 偏好 / GCC15 cstdint）
@@ -41,6 +42,9 @@ git apply patches/功能补丁-非机械改动.patch
 
 # ③.5 界面资源补丁（22 个文件）
 git apply patches/功能补丁-界面资源.patch
+
+# ③.6 控制通道补丁（6 个文件，含两个纯新增的 ControlServer 源文件）
+git apply patches/功能补丁-控制通道.patch
 
 # ④ 构建层补丁（4 个文件）
 git apply patches/功能补丁-构建层.patch
@@ -96,6 +100,50 @@ git apply patches/功能补丁-构建层.patch
 3. `main.C` 与 `Math/CMakeLists.txt` 是单点改动，直接照搬即可。
 
 > 若上游**删除**了某个 `.ui`，该块会失败 —— 此时先确认上游是否把它合并到了别的界面。
+
+---
+
+## ③.6 控制通道补丁（2026-11-29 补齐的覆盖缺口）
+
+### 为什么需要它
+
+控制通道是本项目在汉化**之后**新增的自研功能（`ControlServer.C/.h`、
+`IQmolApplication.C/.h` 的控制分发代码、`MainWindow.h` 转发声明、
+`src/Main/CMakeLists.txt` 构建项）。它建立在补丁 ①②③ 的产物之上，但
+**此前不在任何补丁里**：
+
+- 迁移脚本第 ⑤ 步只 cp `translations/ share/ doc/ docs/ scripts/ resources/`，
+  **不含 `src/`**；
+- selfcheck 的比对基线取自四个补丁的文件并集，也不含这些 `src/` 文件。
+
+两个盲区叠加的后果：走「干净树重放」路线时，整个控制通道会**静默丢失**，
+而 selfcheck 照样报 100% 复现。这与 2026-10-02 发现 `.ui` 缺口是同一类教训
+——**用补丁清单做基线，天然看不见补丁之外的东西**。
+
+### 覆盖的 6 个文件
+
+| 文件 | 性质 |
+|---|---|
+| `src/Main/ControlServer.C` / `.h` | 纯新增（`index 0000000..`） |
+| `src/Main/IQmolApplication.C` / `.h` | 在汉化态上叠加控制分发代码 |
+| `src/Main/MainWindow.h` | 转发声明 |
+| `src/Main/CMakeLists.txt` | 构建项（根 `CMakeLists.txt` 属 ④，不在此补丁） |
+
+### 生成与维护
+
+补丁基线是 `10c3398^`（汉化态、控制通道前的本地历史）。控制代码变更后，
+**不要手工改补丁**，重跑生成器即可（自洽校验：apply 结果须与 HEAD 逐文件一致）：
+
+```bash
+bash scripts/gen_control_channel_patch.sh
+```
+
+它会自动校验补丁终点 blob 与 HEAD 一致、在临时树上 `git apply --check` 与
+`git apply` 干净通过、且结果与 HEAD 逐文件一致。校验通过的补丁终点包括
+`84bf9fd`(ControlServer.C) / `6fbd18c`(IQmolApplication.C) 等。
+
+> 该补丁已纳入迁移脚本 ③.6 步与 selfcheck 清单（清单从 95 → 109 项），
+> 今后控制通道丢失会被 selfcheck 显式报出，不再沉默。
 
 ---
 
@@ -197,6 +245,8 @@ find_program(LRELEASE_EXECUTABLE NAMES lrelease lrelease-qt5)
 - ⑤ 资产同步：全部落地 ✅
 - **结果：95 / 95 个文件与成果版完全一致（100% 复现）** ✅
   （源码 69 + 界面资源 22 + 构建层 4，去重后 95）
+  > 该数字是 2026-10-02 的历史实测；2026-11-29 纳入控制通道补丁后，
+  > selfcheck 清单扩展到 109 项（含控制通道 6 文件），需在新上游树上重新实测。
 
 ## 为什么这 36 个文件无法机械重放
 
