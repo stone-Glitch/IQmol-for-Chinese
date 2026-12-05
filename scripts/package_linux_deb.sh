@@ -302,7 +302,7 @@ chmod 0644 "$STAGE/DEBIAN/control"
 cat > "$STAGE/usr/share/doc/$PKG/copyright" <<'COPY'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: IQmol
-Source: https://github.com/nutjunkie/IQmol
+Source: https://github.com/nutjunkie/IQmol3
 
 Files: *
 License: GPL-3.0+
