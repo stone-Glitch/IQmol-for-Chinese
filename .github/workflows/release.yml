@@ -46,27 +46,21 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build -j4
 
-      - name: 生成 Linux 分发包
+      - name: 打包 tar.gz
         run: |
-          # 诊断：把两个脚本的完整输出写到日志，并用 PIPESTATUS 保留退出码；
-          # 失败时把末尾 40 行以 ::error:: annotation 输出（单行化），
-          # 这样即使匿名拿不到 job 日志也能从 check-run annotations 读到根因。
-          set -o pipefail
-          rm -f /tmp/pkg-rc
-          {
-            bash -x scripts/package_linux.sh 2>&1; echo $? > /tmp/pkg-rc-linux
-            if [ "$(cat /tmp/pkg-rc-linux)" -eq 0 ]; then
-              bash -x scripts/package_linux_deb.sh 2>&1; echo $? > /tmp/pkg-rc-deb
-            fi
-          } | tee /tmp/iqmol-package-diag.log
-          rc=0
-          [ -f /tmp/pkg-rc-linux ] && rc=$(cat /tmp/pkg-rc-linux)
-          [ -f /tmp/pkg-rc-deb ] && rc=$(cat /tmp/pkg-rc-deb)
-          echo "PACKAGE_RC=$rc"
-          if [ "$rc" -ne 0 ]; then
-            echo "::error::打包失败(rc=$rc)，诊断尾部：$(tail -50 /tmp/iqmol-package-diag.log | tr '\n' ' ' | cut -c1-1800)"
-            exit "$rc"
-          fi
+          bash scripts/package_linux.sh 2>&1 | tee /tmp/pkg-tar.log
+          exit ${PIPESTATUS[0]}
+
+      - name: 打包 deb
+        run: |
+          bash scripts/package_linux_deb.sh 2>&1 | tee /tmp/pkg-deb.log
+          rc=${PIPESTATUS[0]}
+          # 诊断：完整日志写入 step summary（run 页面可见，绕过日志 API 权限）
+          echo "## deb 打包诊断" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/pkg-deb.log >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
       # 按平台分文件命名：windows-mingw.yml 也会上传自己的校验和，若两边都叫
       # SHA256SUMS.txt，后完成的工作流会覆盖前者（v3.2.4.1-zh_CN-r2 实测踩过：
