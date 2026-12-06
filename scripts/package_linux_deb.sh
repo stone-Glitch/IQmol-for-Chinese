@@ -239,7 +239,15 @@ while IFS="$(printf '\t')" read -r soname path; do
     real="$(readlink -f "$path" 2>/dev/null)"
     [ -n "$real" ] && pkg="$(dpkg -S "$real" 2>/dev/null | head -1 | cut -d: -f1)"
   fi
-  [ -n "$pkg" ] && echo "$pkg" >> "$TMPD/pkgs"
+  # 关键：dpkg -S 对被 dpkg-divert 接管的路径会输出形如
+  #   "diversion by libfoo from: /lib/... to: /lib/..." 的多行文本，
+  # head -1 | cut -d: -f1 会错误地取到伪包名 "diversion"，写进 control 的
+  # Depends 字段后 dpkg-deb 报 "syntax error after reference to package 'diversion'"
+  # （CI ubuntu-24.04 runner 稳定复现，本地 dpkg 数据库不同故未触发）。
+  # 只接受合法 Debian 包名：[a-z0-9][a-z0-9+.-]*，其余一律丢弃。
+  if [ -n "$pkg" ] && printf '%s' "$pkg" | grep -qE '^[a-z0-9][a-z0-9+.-]*$'; then
+    echo "$pkg" >> "$TMPD/pkgs"
+  fi
 done < "$TMPD/ldd"
 
 {

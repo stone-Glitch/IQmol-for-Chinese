@@ -53,20 +53,8 @@ jobs:
 
       - name: 打包 deb
         run: |
-          rc=1
-          for attempt in 1 2; do
-            echo "::group::deb 打包尝试 $attempt"
-            bash scripts/package_linux_deb.sh 2>&1 | tee /tmp/pkg-deb.log
-            rc=${PIPESTATUS[0]}
-            echo "::endgroup::"
-            [ "$rc" -eq 0 ] && break
-            echo "::warning::deb 打包第 $attempt 次失败(rc=$rc)，日志："
-            while IFS= read -r _ln; do
-              [ -n "$_ln" ] && echo "::warning::$_ln"
-            done < /tmp/pkg-deb.log
-            [ "$attempt" -eq 1 ] && sleep 5
-          done
-          exit "$rc"
+          bash scripts/package_linux_deb.sh 2>&1 | tee /tmp/pkg-deb.log
+          exit ${PIPESTATUS[0]}
 
       # 按平台分文件命名：windows-mingw.yml 也会上传自己的校验和，若两边都叫
       # SHA256SUMS.txt，后完成的工作流会覆盖前者（v3.2.4.1-zh_CN-r2 实测踩过：
