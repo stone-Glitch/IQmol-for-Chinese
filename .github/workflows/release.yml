@@ -52,17 +52,19 @@ jobs:
           # 失败时把末尾 40 行以 ::error:: annotation 输出（单行化），
           # 这样即使匿名拿不到 job 日志也能从 check-run annotations 读到根因。
           set -o pipefail
-          rc=0
+          rm -f /tmp/pkg-rc
           {
-            bash -x scripts/package_linux.sh 2>&1 || rc=$?
-            echo "PACKAGE_LINUX_EXIT=$rc"
-            if [ "$rc" -eq 0 ]; then
-              bash -x scripts/package_linux_deb.sh 2>&1 || rc=$?
-              echo "PACKAGE_DEB_EXIT=$rc"
+            bash -x scripts/package_linux.sh 2>&1; echo $? > /tmp/pkg-rc-linux
+            if [ "$(cat /tmp/pkg-rc-linux)" -eq 0 ]; then
+              bash -x scripts/package_linux_deb.sh 2>&1; echo $? > /tmp/pkg-rc-deb
             fi
           } | tee /tmp/iqmol-package-diag.log
+          rc=0
+          [ -f /tmp/pkg-rc-linux ] && rc=$(cat /tmp/pkg-rc-linux)
+          [ -f /tmp/pkg-rc-deb ] && rc=$(cat /tmp/pkg-rc-deb)
+          echo "PACKAGE_RC=$rc"
           if [ "$rc" -ne 0 ]; then
-            echo "::error::打包失败(rc=$rc)，诊断尾部：$(tail -40 /tmp/iqmol-package-diag.log | tr '\n' ' ' | cut -c1-1800)"
+            echo "::error::打包失败(rc=$rc)，诊断尾部：$(tail -50 /tmp/iqmol-package-diag.log | tr '\n' ' ' | cut -c1-1800)"
             exit "$rc"
           fi
 
@@ -71,7 +73,18 @@ jobs:
       # Release 附件只剩 Windows 一行，Linux 双包校验和丢失）。
       - name: 生成校验和
         run: |
+          echo "::group::dist 目录产物清单"
+          ls -la dist/ || true
+          echo "::endgroup::"
           cd dist
+          if ! ls iqmol_*.deb >/dev/null 2>&1; then
+            echo "::error::dist 中缺少 iqmol_*.deb，deb 打包步骤未产出；实际文件：$(ls -1)"
+            exit 1
+          fi
+          if ! ls IQmol-linux-x86_64.tar.gz >/dev/null 2>&1; then
+            echo "::error::dist 中缺少 IQmol-linux-x86_64.tar.gz；实际文件：$(ls -1)"
+            exit 1
+          fi
           sha256sum iqmol_*.deb IQmol-linux-x86_64.tar.gz > SHA256SUMS-linux.txt
           sha256sum -c SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
