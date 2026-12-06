@@ -593,10 +593,10 @@ index 0000000..62bf3f1
 +
 +#endif // IQMOL_CONTROLSERVER_H
 diff --git a/src/Main/IQmolApplication.C b/src/Main/IQmolApplication.C
-index e9ea52f..6fbd18c 100644
+index e9ea52f..27fe017 100644
 --- a/src/Main/IQmolApplication.C
 +++ b/src/Main/IQmolApplication.C
-@@ -22,17 +22,36 @@
+@@ -22,17 +22,38 @@
  
  #include "IQmolApplication.h"
  #include "MainWindow.h"
@@ -607,6 +607,8 @@ index e9ea52f..6fbd18c 100644
 +#include "Layer/GeometryListLayer.h"
 +#include "Layer/MolecularSurfacesLayer.h"
 +#include "Layer/SurfaceLayer.h"
++#include "Layer/OrbitalsLayer.h"
++#include "Layer/CubeDataLayer.h"
 +#include "Data/SurfaceInfo.h"
 +#include "Data/SurfaceType.h"
  #include "JobMonitor.h"
@@ -633,7 +635,7 @@ index e9ea52f..6fbd18c 100644
  #include <QTranslator>
  #include <QLibraryInfo>
  #include <QLocale>
-@@ -49,7 +68,8 @@ namespace IQmol {
+@@ -49,7 +70,8 @@ namespace IQmol {
  IQmolApplication::IQmolApplication(int &argc, char **argv )
    : QApplication(argc, argv), m_splashScreen(0), m_qtTranslator(0), m_appTranslator(0),
      m_unhandledException(QMessageBox::Critical, "IQmol", "IQmol encountered an exception.\n"
@@ -643,7 +645,7 @@ index e9ea52f..6fbd18c 100644
      
  {
     setOrganizationDomain("iqmol.org");
-@@ -63,10 +83,691 @@ IQmolApplication::IQmolApplication(int &argc, char **argv )
+@@ -63,10 +85,700 @@ IQmolApplication::IQmolApplication(int &argc, char **argv )
           Preferences::JobMonitorList(QVariantList());
        }
    }
@@ -785,6 +787,15 @@ index e9ea52f..6fbd18c 100644
 +            .controlFindLayers<Layer::Surface>(kSceneLayers).size();
 +         scene["tracks"]    = mw->viewerModel()
 +            .controlFindLayers<Layer::GeometryList>(kSceneLayers).size();
++         // Capability probe for orbital/density surfaces: these need a loaded
++         // calculation (.fchk/.out -> Orbitals layer) or cube data (CubeData
++         // layer). Batch clients can read these counts from "state" to decide
++         // whether a surface request can succeed instead of guessing. Pure
++         // count-only queries - no evaluator is started here.
++         scene["orbitals"]  = mw->viewerModel()
++            .controlFindLayers<Layer::Orbitals>(kSceneLayers).size();
++         scene["grids"]     = mw->viewerModel()
++            .controlFindLayers<Layer::CubeData>(kSceneLayers).size();
 +         scene["animating"] = mw->viewer() ? mw->viewer()->animationIsStarted() : false;
 +      }else {
 +         scene["windowReady"] = false;
