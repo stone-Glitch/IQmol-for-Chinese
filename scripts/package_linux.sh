@@ -29,6 +29,9 @@
 #   都会静默回退英文。现同时放两处，并已在源码侧补上 ../translations
 #   搜索路径，形成双保险。
 set -u
+# CI 诊断：任何命令非零退出时把行号+命令打成 GitHub annotation，便于从
+# check-run annotations 直接读到失败点（匿名 API 拿不到 job 日志正文）。
+trap 'echo "::error::package_linux.sh 失败于第 $LINENO 行: $BASH_COMMAND (exit=$?)" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ "$(basename "$SCRIPT_DIR")" = "scripts" ]; then
@@ -59,6 +62,7 @@ STAGE="$OUT_DIR/$PKG_NAME"
 EXE="$BUILD_DIR/IQmol"
 if [ ! -f "$EXE" ]; then
   echo "ERROR: 未找到 $EXE" >&2
+  echo "::error::ERROR: 未找到 $EXE" >&2
   echo "       请先完成构建（cmake + make）。" >&2
   exit 1
 fi
@@ -66,6 +70,7 @@ fi
 TS="$SRC_DIR/translations/zh_CN.ts"
 if [ ! -f "$TS" ]; then
   echo "ERROR: 未找到 $TS" >&2
+  echo "::error::ERROR: 未找到 $TS" >&2
   exit 1
 fi
 
@@ -111,12 +116,14 @@ if [ -z "$LRELEASE" ] && [ -x /usr/lib/qt5/bin/lrelease ]; then
 fi
 if [ -z "$LRELEASE" ]; then
   echo "ERROR: 未找到 lrelease，无法生成 zh_CN.qm" >&2
+  echo "::error::ERROR: 未找到 lrelease，无法生成 zh_CN.qm" >&2
   echo "       安装：sudo apt install qttools5-dev-tools" >&2
   exit 1
 fi
 
 "$LRELEASE" "$TS" -qm "$STAGE/translations/zh_CN.qm" >/dev/null 2>&1 || {
   echo "ERROR: lrelease 生成 zh_CN.qm 失败" >&2
+  echo "::error::ERROR: lrelease 生成 zh_CN.qm 失败" >&2
   exit 1
 }
 # 位置 1：包根 translations/（历史布局）
@@ -412,6 +419,7 @@ _missing=0
 for _q in "$STAGE/translations/zh_CN.qm" "$STAGE/bin/translations/zh_CN.qm"; do
   if [ ! -f "$_q" ]; then
     echo "ERROR: 分发包缺少翻译文件 $_q" >&2
+    echo "::error::ERROR: 分发包缺少翻译文件 $_q" >&2
     _missing=1
   fi
 done

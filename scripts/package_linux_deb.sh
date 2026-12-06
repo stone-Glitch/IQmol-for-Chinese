@@ -59,6 +59,7 @@ TARBALL_DIR="$OUT_DIR/IQmol-linux-x86_64"
 #--------------------------------------------------------------------
 if [ ! -f "$EXE" ]; then
   echo "ERROR: 未找到 $EXE，请先构建（cmake -B build && cmake --build build）" >&2
+  echo "::error::ERROR: 未找到 $EXE，请先构建（cmake -B build && cmake --build build）" >&2
   exit 1
 fi
 if [ ! -d "$TARBALL_DIR/lib" ]; then
