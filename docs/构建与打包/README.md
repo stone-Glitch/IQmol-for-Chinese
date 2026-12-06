@@ -22,7 +22,7 @@
 | 文件 | 内容 | 适用对象 |
 |---|---|---|
 | [`Linux分发包.md`](Linux分发包.md) | Linux 分发包的目录布局、插件规划与瘦身策略 | 打包者 |
-| [`release_notes.md`](release_notes.md) | ★ **v3.2.4.1-zh_CN-r3 发布说明**，同时是 [`release.yml`](../../.github/workflows/release.yml) 的 `--notes-file` 真源：13 个控制命令、三平台分发包、版本变化、已知限制 | 发布者 / 使用者 |
+| [`release_notes.md`](release_notes.md) | ★ **v3.2.4.1-zh_CN-r4 发布说明**，同时是 [`release.yml`](../../.github/workflows/release.yml) 的 `--notes-file` 真源：13 个控制命令、三平台分发包、版本变化、已知限制 | 发布者 / 使用者 |
 | [`SHA256SUMS.txt`](SHA256SUMS.txt) | **v3.2.4.1-zh_CN-r3 全资产校验和汇总**（Linux deb / tar.gz + Windows zip + macOS zip 四项），本地维护副本，便于 `sha256sum -c` 核对 | 使用者 / 发布者 |
 
 > ✅ **校验和口径（2026-11-14 修复并已在 `r3` 验证）**：`release.yml` 与
@@ -48,8 +48,8 @@
 `GITHUB_TOKEN`，本机无需保存凭证）：
 
 ```bash
-git tag -a v3.2.4.1-zh_CN-r3 -m "发布说明"
-git push origin v3.2.4.1-zh_CN-r3
+git tag -a v3.2.4.1-zh_CN-r4 -m "发布说明"
+git push origin v3.2.4.1-zh_CN-r4
 ```
 
 ---

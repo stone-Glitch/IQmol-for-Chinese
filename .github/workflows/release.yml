@@ -61,14 +61,30 @@ jobs:
           sha256sum -c SHA256SUMS-linux.txt
           cat SHA256SUMS-linux.txt
 
-      - name: 创建 Release 并上传资产
+      # 幂等发布：macos.yml 的 softprops/action-gh-release 可能已先创建同名
+      # Release（只带 macOS 资产、空正文），此时 gh release create 会报
+      # "release already exists" 直接失败。故先探测：存在则更新正文/标题并
+      # 追加（--clobber）Linux 资产，不存在才 create。这样重跑本工作流即可
+      # 自愈残缺 Release，无需手工删 Release。
+      - name: 创建或补全 Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TITLE="IQmol 中文版 $TAG（控制通道完整版）"
           echo "发布 tag: $TAG"
-          gh release create "$TAG" \
-            --title "IQmol 中文版 $TAG（控制通道完整版）" \
-            --notes-file docs/构建与打包/release_notes.md \
-            dist/iqmol_*.deb dist/IQmol-linux-x86_64.tar.gz dist/SHA256SUMS-linux.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release 已存在，补全正文/标题并追加 Linux 资产"
+            gh release edit "$TAG" --title "$TITLE" \
+              --notes-file docs/构建与打包/release_notes.md
+            gh release upload "$TAG" --clobber \
+              dist/iqmol_*.deb dist/IQmol-linux-x86_64.tar.gz \
+              dist/SHA256SUMS-linux.txt
+          else
+            gh release create "$TAG" \
+              --title "$TITLE" \
+              --notes-file docs/构建与打包/release_notes.md \
+              dist/iqmol_*.deb dist/IQmol-linux-x86_64.tar.gz \
+              dist/SHA256SUMS-linux.txt
+          fi
           gh release view "$TAG"

@@ -103,7 +103,9 @@ echo "==> 已复制可执行文件"
 #--------------------------------------------------------------------
 # 5. 【关键】翻译文件 —— 放两处
 #--------------------------------------------------------------------
-LRELEASE="$(command -v lrelease 2>/dev/null || true)"
+# 兼容两种命令名：部分 Ubuntu/runners 只提供带 -qt5 后缀的版本，
+# 部分提供通用别名。同时探测以免打包因找不到命令而快速失败。
+LRELEASE="$(command -v lrelease 2>/dev/null || command -v lrelease-qt5 2>/dev/null || true)"
 if [ -z "$LRELEASE" ] && [ -x /usr/lib/qt5/bin/lrelease ]; then
   LRELEASE=/usr/lib/qt5/bin/lrelease
 fi
