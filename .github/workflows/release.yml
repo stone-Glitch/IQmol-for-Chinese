@@ -48,8 +48,23 @@ jobs:
 
       - name: 生成 Linux 分发包
         run: |
-          bash scripts/package_linux.sh
-          bash scripts/package_linux_deb.sh
+          # 诊断：把两个脚本的完整输出写到日志，并用 PIPESTATUS 保留退出码；
+          # 失败时把末尾 40 行以 ::error:: annotation 输出（单行化），
+          # 这样即使匿名拿不到 job 日志也能从 check-run annotations 读到根因。
+          set -o pipefail
+          rc=0
+          {
+            bash -x scripts/package_linux.sh 2>&1 || rc=$?
+            echo "PACKAGE_LINUX_EXIT=$rc"
+            if [ "$rc" -eq 0 ]; then
+              bash -x scripts/package_linux_deb.sh 2>&1 || rc=$?
+              echo "PACKAGE_DEB_EXIT=$rc"
+            fi
+          } | tee /tmp/iqmol-package-diag.log
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::打包失败(rc=$rc)，诊断尾部：$(tail -40 /tmp/iqmol-package-diag.log | tr '\n' ' ' | cut -c1-1800)"
+            exit "$rc"
+          fi
 
       # 按平台分文件命名：windows-mingw.yml 也会上传自己的校验和，若两边都叫
       # SHA256SUMS.txt，后完成的工作流会覆盖前者（v3.2.4.1-zh_CN-r2 实测踩过：
