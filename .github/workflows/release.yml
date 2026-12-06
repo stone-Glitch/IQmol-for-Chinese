@@ -53,13 +53,19 @@ jobs:
 
       - name: 打包 deb
         run: |
-          bash scripts/package_linux_deb.sh 2>&1 | tee /tmp/pkg-deb.log
-          rc=${PIPESTATUS[0]}
-          # 诊断：完整日志写入 step summary（run 页面可见，绕过日志 API 权限）
-          echo "## deb 打包诊断" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          cat /tmp/pkg-deb.log >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          rc=1
+          for attempt in 1 2; do
+            echo "::group::deb 打包尝试 $attempt"
+            bash scripts/package_linux_deb.sh 2>&1 | tee /tmp/pkg-deb.log
+            rc=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            [ "$rc" -eq 0 ] && break
+            echo "::warning::deb 打包第 $attempt 次失败(rc=$rc)，日志："
+            while IFS= read -r _ln; do
+              [ -n "$_ln" ] && echo "::warning::$_ln"
+            done < /tmp/pkg-deb.log
+            [ "$attempt" -eq 1 ] && sleep 5
+          done
           exit "$rc"
 
       # 按平台分文件命名：windows-mingw.yml 也会上传自己的校验和，若两边都叫

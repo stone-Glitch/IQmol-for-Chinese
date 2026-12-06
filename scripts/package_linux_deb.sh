@@ -320,7 +320,12 @@ COPY
 # 8. 打包
 #--------------------------------------------------------------------
 DEB="$OUT_DIR/${PKG}_${VER}_${ARCH}.deb"
-dpkg-deb --root-owner-group -Zxz --build "$STAGE" "$DEB" >/dev/null || exit 1
+# xz 压缩内存/时间开销较大，部分 CI runner 上可能异常退出；失败时自动降级
+# 到默认 gzip 压缩（体积略大但更稳），两者产出的 deb 均可用。
+if ! dpkg-deb --root-owner-group -Zxz --build "$STAGE" "$DEB" >/dev/null 2>/tmp/dpkg-deb-xz.err; then
+  echo "::warning::dpkg-deb -Zxz 失败，降级为默认 gzip 压缩。原因：$(cat /tmp/dpkg-deb-xz.err | tr '\n' ' ' | cut -c1-300)" >&2
+  dpkg-deb --root-owner-group --build "$STAGE" "$DEB" >/dev/null || exit 1
+fi
 
 echo "==> 已生成: $DEB ($(du -h "$DEB" | cut -f1))"
 echo
