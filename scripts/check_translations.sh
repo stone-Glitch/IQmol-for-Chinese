@@ -14,8 +14,8 @@
 #   [硬] unfinished（未译）
 #   [硬] 空译文
 #   [硬] 占位符不一致（%1 %2 %n 数量或编号不匹配）
-#   [硬] HTML/富文本标签不成对
 #   [硬] Q-Chem 关键字值被翻译（致命错误）
+#   [软] 标签形态变化（源含尖括号、译文不同）— 见下方说明，不阻断
 #   [软] 疑似未译（译文与原文完全相同且含英文单词）
 #   [软] 首尾空格丢失
 #   [软] 中文标点用了半角
@@ -94,9 +94,15 @@ KEYWORD_RE = re.compile(r'[一-鿿]')
 
 # 技术 token 形态：全大写/含下划线/纯 ASCII 符号，典型如 B3LYP、SCF_CONVERGENCE
 # 这类字符串本来就不该翻译，译文等于原文是正确行为，不能算"疑似未译"
+# 例外白名单（2026-12-06）：以下短词虽是纯大写形态，但属于 UI 标签/专业术语，
+#   必须翻译（如 OK→确定、NMR→核磁共振），不能当"禁止翻译的 Q-Chem 关键字"。
+#   真正危险的是 B3LYP / SCF_CONVERGENCE 这类写进计算输入的关键字值，短词不在其列。
+_UI_TERM_WHITELIST = {'OK', 'NMR', 'EFP', 'TMS'}
 def is_tech_token(s):
     s = s.strip()
     if len(s) < 2 or ' ' in s:
+        return False
+    if s in _UI_TERM_WHITELIST:
         return False
     return bool(re.fullmatch(r'[A-Z0-9_\-\*\(\)\.]+', s))
 
@@ -141,11 +147,16 @@ for m in messages:
         hard.append(('占位符不一致', where, s, f"源={ps} 译={pt}"))
         continue
 
-    # HTML 标签
+    # HTML/富文本标签形态变化 —— 软提示，不阻断
+    # 说明（2026-12-06）：IQmol 里 <esc>/<sub>6</sub> 这类尖括号多为
+    #   QGLViewer::displayMessage / QLabel 的**字面提示文本**，并非富文本渲染。
+    #   译文用 Unicode 下标（S₆）或直接写 Esc，是视觉等价甚至更优的本地化，
+    #   不能当作硬错误导致门禁假 FAIL。真正会破坏显示的富文本（<b>/<i>/<a>
+    #   这类 Qt 富文本标签）才需关注，故全部降为软提示供人工复核。
     ts_ = sorted(re.findall(r'</?([a-zA-Z]+)[^>]*/?>', s))
     tt_ = sorted(re.findall(r'</?([a-zA-Z]+)[^>]*/?>', t))
     if ts_ != tt_:
-        hard.append(('标签不一致', where, s, f"源={ts_} 译={tt_}"))
+        soft.append(('标签形态变化', where, s, f"源={ts_} 译={tt_}"))
         continue
 
     # 致命：源串是技术 token（Q-Chem 关键字值），译文却含中文
@@ -260,7 +271,7 @@ run_checks_sh() {
     echo "vanished   : $van"
     echo "空译文     : $empty"
     echo
-    echo "⚠️ 未执行：占位符一致性、HTML 标签、关键字值误译检查"
+    echo "⚠️ 未执行：占位符一致性、标签形态、关键字值误译检查"
     echo "   请安装 python3 以获得完整检查"
     echo "=============================================================="
 

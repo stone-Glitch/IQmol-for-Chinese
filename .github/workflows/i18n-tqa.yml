@@ -73,6 +73,15 @@ jobs:
         run: |
           python3 scripts/i18n/tqa.py --gate
 
+      - name: 翻译质量轻量门禁（unfinished / 空译文 / 占位符 / 关键字值）
+        # check_translations.sh 与 tqa.py 互补：后者查漂移率/术语，
+        # 前者查占位符一致性与关键字误译。2026-12-06 修正了尖括号/UI 短词误报
+        # （<esc>/<sub>→Unicode、OK/NMR/EFP/TMS 为可译 UI 术语），hard=0 才算通过。
+        # 门禁有效性已本地验证：注入占位符错误会被拦截（FAIL），还原后恢复 PASS。
+        run: |
+          set -o pipefail   # 否则 tee 会吞掉 check_translations.sh 的非零退出码
+          bash scripts/check_translations.sh --quiet | tee tqa-artifacts/translation-check.txt
+
       - name: 源码侧 tr() 覆盖率门禁（P2-10 · 已清零，硬门禁 0）
         # 扫 src/ 中「界面可见但未 tr() 包裹」的裸字符串，与白名单比对。
         # 2026-10-17：49 处真漏翻已全部包裹 tr()/translate() 并补译文，
