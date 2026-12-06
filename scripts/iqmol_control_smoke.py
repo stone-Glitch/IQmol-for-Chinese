@@ -128,6 +128,17 @@ def main(argv):
         body = reply["result"]
         print("             version=%s tag=%s" % (body.get("version"),
                                                   body.get("tag")))
+        # Capability probe: orbital/density surfaces need a loaded calculation
+        # (Orbitals layer) or cube data (CubeData layer). Both counters must be
+        # present and non-negative integers so clients can decide before issuing
+        # a surface request that would otherwise be a silent no-op.
+        scene = body.get("scene", {})
+        caps_ok = (isinstance(scene.get("orbitals"), int)
+                   and isinstance(scene.get("grids"), int)
+                   and scene["orbitals"] >= 0 and scene["grids"] >= 0)
+        report.add(caps_ok, "state capability probe",
+                   "orbitals=%s grids=%s" % (scene.get("orbitals"),
+                                             scene.get("grids")))
 
     report.expect_error("load without path", client.call("load", {}), "BAD_ARGS")
     report.expect_error("load missing file",

@@ -29,6 +29,8 @@
 #include "Layer/GeometryListLayer.h"
 #include "Layer/MolecularSurfacesLayer.h"
 #include "Layer/SurfaceLayer.h"
+#include "Layer/OrbitalsLayer.h"
+#include "Layer/CubeDataLayer.h"
 #include "Data/SurfaceInfo.h"
 #include "Data/SurfaceType.h"
 #include "JobMonitor.h"
@@ -221,6 +223,15 @@ void IQmolApplication::onControlCommand(QLocalSocket* client, QJsonObject const&
             .controlFindLayers<Layer::Surface>(kSceneLayers).size();
          scene["tracks"]    = mw->viewerModel()
             .controlFindLayers<Layer::GeometryList>(kSceneLayers).size();
+         // Capability probe for orbital/density surfaces: these need a loaded
+         // calculation (.fchk/.out -> Orbitals layer) or cube data (CubeData
+         // layer). Batch clients can read these counts from "state" to decide
+         // whether a surface request can succeed instead of guessing. Pure
+         // count-only queries - no evaluator is started here.
+         scene["orbitals"]  = mw->viewerModel()
+            .controlFindLayers<Layer::Orbitals>(kSceneLayers).size();
+         scene["grids"]     = mw->viewerModel()
+            .controlFindLayers<Layer::CubeData>(kSceneLayers).size();
          scene["animating"] = mw->viewer() ? mw->viewer()->animationIsStarted() : false;
       }else {
          scene["windowReady"] = false;

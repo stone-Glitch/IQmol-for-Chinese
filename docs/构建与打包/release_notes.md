@@ -67,7 +67,9 @@ shasum -a 256 -c SHA256SUMS-macos.txt
 ## 已知限制
 
 - `surface` 只支持三种无需外部格点数据的伪密度面；轨道 / 电子密度面需要
-  cube 数据，目前返回 `BAD_ARGS`；
+  先加载计算结果（`.fchk` / `.out`）或 cube 数据，目前返回 `BAD_ARGS`。
+  批量客户端可先读 `state.scene.orbitals` / `state.scene.grids` 计数判断
+  是否已具备生成条件（0 表示当前场景无轨道 / 格点数据），避免盲目请求；
 - `load` 默认仍为追加语义；批量场景请用 `clear` 或给 `load` 传
   `"replace": true`（两者都走 GUI 同一条 `RemoveMolecule` 命令）；
 - 离屏（offscreen）环境下 3D 视图无法创建 GL 上下文，`snapshot` 需要真实或
