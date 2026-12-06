@@ -9,6 +9,20 @@
 
 ## 本版变化
 
+### r4 维护增强（2026-12-06）
+
+`v3.2.4.1-zh_CN-r4` 在 r3 基础上交付 17 个提交，软件版本仍为 3.2.4.1
+（上游 IQmol3 基线 `af7ff60` 未变），不新增汉化词条，聚焦底层与工程：
+
+- **安全**：控制通道发现文件改用 `QTemporaryFile`（随机名 + 0600 + 原子 rename），
+  堵住符号链接劫持与 token 短暂全局可读；
+- **功能**：`state.scene` 新增 `orbitals` / `grids` 计数，批量客户端可先探测
+  orbital / 电子密度面的生成条件（详见「已知限制」）；
+- **迁移**：补齐控制通道的补丁覆盖（③.6）+ 生成器 + selfcheck 109 项，
+  `upstream` remote 纠正为 `nutjunkie/IQmol3`；
+- **门禁**：翻译检查误报从 21 降到 0，接入 CI 硬门禁；冒烟断言 31→32；
+- **验证**：本地编译全绿、端到端冒烟 32/32、翻译 2110/2110。
+
 ### 控制通道：13 个命令全部接通
 
 通道是本机 Unix domain socket（Windows 为命名管道），每进程随机 token 写入
@@ -34,7 +48,7 @@
 - deb 补装 `man iqmol`；FHS 布局 `/usr/bin/iqmol`、`/usr/lib/iqmol/`、
   `/usr/share/iqmol/`；
 - 包内含应用与 Qt 两套中文翻译，随包运行库自收集，不依赖系统 Qt；
-- 冒烟脚本 `scripts/iqmol_control_smoke.py` 共 31 项断言。
+- 冒烟脚本 `scripts/iqmol_control_smoke.py` 共 32 项断言。
 
 ## 下载
 
@@ -83,9 +97,9 @@ shasum -a 256 -c SHA256SUMS-macos.txt
 
 ## 验证摘要
 
-Ubuntu + Xvfb 下对 deb 安装后的版本实测：界面中文完整、冒烟 22/22 通过；
-本轮扩展后 **31/31 通过**，新增覆盖 `clear` 清场、`load --replace` 幂等、
-`render` 三帧 PNG 序列、`movie` 合成 mp4 及各类参数校验。
+Ubuntu + Xvfb 下对 deb 安装后的版本实测：界面中文完整；冒烟脚本从最初 22 项
+逐步扩展，当前 **32/32 通过**，覆盖 `clear` 清场、`load --replace` 幂等、
+`render` 三帧 PNG 序列、`movie` 合成 mp4、`state` 能力探测及各类参数校验。
 此前还验证了 `frame` 切帧前后两次快照 MD5 不同、`surface vdw` 生成后表面数
 1→2、`play`/`pause`/`stop` 计时器 true/false/false、双开不抢占存活实例的
 控制通道、`man iqmol` 命中、卸载无残留。

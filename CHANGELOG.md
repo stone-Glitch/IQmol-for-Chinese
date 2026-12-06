@@ -8,6 +8,30 @@
 
 ## [Unreleased]
 
+### 发布：v3.2.4.1-zh_CN-r4 — 安全加固 + 迁移体系 + 门禁升级（2026-12-06）
+
+在 r3 之后 17 个提交的基础上发布 `v3.2.4.1-zh_CN-r4`。本版为**维护增强版**，
+软件版本仍为 3.2.4.1（上游 IQmol3 基线 `af7ff60` 未变），不新增汉化词条，
+重点是底层安全、可持续迁移与质量门禁：
+
+- **底层安全加固**：控制通道发现文件发布改用 `QTemporaryFile`（随机名 + 创建即
+  0600 + 同目录原子 rename），堵住「预置 `.tmp` 符号链接劫持」与「token 写入瞬间
+  默认 0644 全局可读」两个隐患；发布失败分支全部 `stop()` 回滚。
+- **热路径性能**：`allowedCommands()` 改函数内静态常量；`state` 不再为取表面数而
+  构造完整 JSON。
+- **功能补齐**：`state.scene` 新增 `orbitals` / `grids` 计数，批量客户端可先判断
+  当前场景是否具备生成 orbital / 电子密度面的条件，避免盲目请求得到静默空结果。
+- **迁移体系**：补齐控制通道此前的覆盖缺口——新增 ③.6 控制通道补丁（6 文件）+
+  一键生成器 + selfcheck 清单（95→109 项），修正 `sync_upstream.sh` 上游默认值
+  （`origin`→`upstream`）。
+- **上游口径纠正**：`upstream` remote 从 2022 年停更的旧仓库 `nutjunkie/IQmol`
+  修正为真正的基线来源 `nutjunkie/IQmol3`，deb 版权 Source 同步。
+- **质量门禁**：修正 `check_translations.sh` 的尖括号 / UI 短词误报（21→0），
+  接入 `i18n-tqa.yml` 硬门禁（`set -o pipefail`）；翻译 2110 条 / 0 unfinished
+  未变，端到端冒烟 25/25。
+
+发布资产清单与校验和口径见 [`release_notes.md`](docs/构建与打包/release_notes.md)。
+
 ### 发布：v3.2.4.1-zh_CN-r3 — 三平台首次齐备（2026-11-14）
 
 在 r2 之后 20 个提交的基础上发布 `v3.2.4.1-zh_CN-r3`，GitHub 标记为 Latest：
