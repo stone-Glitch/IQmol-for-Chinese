@@ -1,12 +1,19 @@
 # -*- coding: utf-8 -*-
 """生成 IQmol 中文版用户手册（自包含 HTML，图片 base64 内嵌）。
-源：IQmol3/doc/IQmolUserGuide.tex (v3.2, 2025, Andrew Gilbert)
-术语对齐：/workspace/IQmol3/translations/zh_CN.ts 汉化术语表
+源：doc/IQmolUserGuide.tex (v3.2, 2025, Andrew Gilbert) 的结构与 doc/figures/ 中文截图
+术语对齐：translations/zh_CN.ts 汉化术语表
+路径以脚本自身位置推导，可用 IQMOL_REPO_ROOT / IQMOL_DOC_DIR / IQMOL_MANUAL_OUT 覆盖。
 """
-import os, base64, re
+import os, base64, re, sys
 
-DOC = "/workspace/IQmol3/doc"
-OUT = "/workspace/docs/IQmol用户手册.html"
+# 路径可移植：以脚本所在仓库根目录为基准，可用环境变量覆盖输出位置。
+REPO_ROOT = os.environ.get(
+    "IQMOL_REPO_ROOT",
+    os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")),
+)
+DOC = os.environ.get("IQMOL_DOC_DIR", os.path.join(REPO_ROOT, "doc"))
+OUT = os.environ.get("IQMOL_MANUAL_OUT", os.path.join(REPO_ROOT, "docs", "IQmol用户手册.html"))
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
 
 def b64(path):
     p = os.path.join(DOC, path)

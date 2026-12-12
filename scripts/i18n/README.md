@@ -48,10 +48,17 @@
 | `wrap_tr.py` | `/workspace/IQmol3/src/Main/MainWindow.C` | 你的 `MainWindow.C` 实际路径 |
 | `translate_iqmol.py` | `/workspace/IQmol3/translations/zh_CN_full.ts`、`/workspace/IQmol3/translations/zh_CN_new.ts`、`/workspace/scripts/known_translations.json` | 对应 `.ts` 与词典路径 |
 | `fill_translations.py` | `/workspace/IQmol3/translations/zh_CN.ts` | 目标 `.ts` 路径 |
-| `build_manual.py` | `/workspace/IQmol3/doc`、`/workspace/docs/IQmol用户手册.html` | 源码 `doc/` 与输出路径 |
+| `build_manual.py` | ✅ 已改为开箱即用：基于脚本自身位置推导仓库根（`doc/` 源、`docs/IQmol用户手册.html` 输出） | 无需修改；可用环境变量覆盖（见下） |
 
-> **建议**：运行前用编辑器把脚本顶部的 `FILE` / `TS` / `OUT` / `DOC` 等常量改为你的检出路径。
-> 后续若希望开箱即用，可改为基于脚本自身位置（`__file__`）推导相对路径，欢迎提 PR。
+> **建议**：其余脚本（`wrap_tr.py` / `translate_iqmol.py` / `fill_translations.py`）运行前用编辑器把顶部的 `FILE` / `TS` 常量改为你的检出路径。
+>
+> `build_manual.py` 支持以下环境变量覆盖默认路径：
+>
+> | 变量 | 默认 | 说明 |
+> |---|---|---|
+> | `IQMOL_REPO_ROOT` | 脚本上溯两级（仓库根） | 仓库根目录 |
+> | `IQMOL_DOC_DIR` | `$IQMOL_REPO_ROOT/doc` | 手册源码与图片目录 |
+> | `IQMOL_MANUAL_OUT` | `$IQMOL_REPO_ROOT/docs/IQmol用户手册.html` | 输出 HTML 路径 |
 
 ---
 
@@ -74,7 +81,8 @@ g++ verify_ext.cpp -o verify_ext $(pkg-config --cflags --libs Qt5Widgets)
 ### 2. 重新生成自包含中文手册
 
 ```bash
-python3 build_manual.py     # 读取 doc/IQmolUserGuide.tex，输出中文手册 HTML
+python3 build_manual.py     # 读取 doc/ 下的中文译文与 doc/figures/ 截图，输出自包含中文手册 HTML
+# 自定义输出位置：IQMOL_MANUAL_OUT=/path/to/手册.html python3 build_manual.py
 ```
 
 ### 3. 重新跑全量翻译（仅在更新源串后）
