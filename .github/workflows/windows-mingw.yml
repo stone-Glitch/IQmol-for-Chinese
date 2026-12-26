@@ -89,6 +89,10 @@ jobs:
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
+          # 使用 windows-2022 runner 镜像预装的 MSYS2（C:\msys64），绕开
+          # 下载旧版 base 安装器 + 首次 07-pacman-key.post 初始化时
+          # pacman-key --populate 偶发静默跳过的问题（setup-msys2#615）。
+          release: false
           update: false
           # MINGW64 已被 setup-msys2 标记 deprecated（会打 warning），但本项目
           # 的 DLL 闭包扫描依赖 /mingw64 布局，暂不迁移，先消除警告噪音。
@@ -124,26 +128,27 @@ jobs:
         # 注意它和 qt5-tools 是两个包：lrelease 归 qt5-tools，翻译资源归 qt5-translations。
         run: |
           set -e
-          # 1) 重试 populate，直到 MSYS2 开发密钥确实进入信任库
+          # 1) 校验 / 重试 populate，直到 MSYS2 开发密钥确实进入信任库
           FOUND=0
           for i in 1 2 3 4 5; do
             pacman-key --populate msys2 >/dev/null 2>&1 || true
+            KEYS="$(pacman-key --list-keys 2>/dev/null | grep -c 'uid' || true)"
             if pacman-key --list-keys 2>/dev/null | grep -q 'Christoph Reiter'; then
-              echo "MSYS2 密钥环就绪（第 $i 次尝试）"
+              echo "MSYS2 密钥环就绪（第 $i 次尝试，共 $KEYS 个 uid）"
               FOUND=1
               break
             fi
-            echo "::warning::第 $i 次 populate 未导入开发密钥，重试"
+            echo "::warning::第 $i 次 populate 未导入开发密钥（当前 $KEYS 个 uid），重试"
           done
           if [ "$FOUND" != "1" ]; then
-            # 兜底：刷新密钥（保留 SigLevel，不跳过签名校验）
+            # 兜底 1：刷新密钥（保留 SigLevel，不跳过签名校验）
             pacman-key --refresh-keys || true
-            pacman-key --populate msys2
+            pacman-key --populate msys2 || true
           fi
-          pacman-key --list-keys | grep -q 'Christoph Reiter' || {
-            echo "::error::MSYS2 开发密钥未就位，中止安装"
+          if ! pacman-key --list-keys 2>/dev/null | grep -q 'Christoph Reiter'; then
+            echo "::error::MSYS2 开发密钥未就位，pacman-key --list-keys 输出: $(pacman-key --list-keys 2>&1 | head -20 | tr '\n' '|')"
             exit 1
-          }
+          fi
           # 2) 安装依赖（先同步数据库，避免旧索引）
           pacman -Sy --noconfirm --overwrite '*'
           pacman -S --needed --noconfirm --overwrite '*' \
