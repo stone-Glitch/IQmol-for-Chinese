@@ -229,7 +229,7 @@ tar -xzf /d/IQmol/IQmol-openbabel-fix.tar.gz
 tar -xzf /d/IQmol/IQmol-openbabel-formats-fix.tar.gz
 ```
 
-> ⚠️ **务必用 MINGW64 终端的 `tar` 解压，不要用 360 压缩 / 7-Zip 图形工具**——
+> ⚠️ **务必用 MSYS2 终端（UCRT64 / MINGW64）的 `tar` 解压，不要用 360 压缩 / 7-Zip 图形工具**——
 > 后者解 `.tar.gz` 会**静默丢文件**（本项目已连续两轮因此缺文件），且常只解出中间层 `.tar`。
 > 若不想补全 `test/` 单测目录，可加 `-DENABLE_TESTS=OFF`，但 `test/` 目录仍需存在。
 
