@@ -63,7 +63,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4.2.2
 
-      - name: 安装 MSYS2 / MinGW-w64 工具链与依赖
+      - name: 安装 MSYS2 / MinGW-w64 基础环境
         # 注意：这里刻意不开 update: true。
         # msys2/setup-msys2 的 update 会执行 `pacman -Syuu`，而完整升级
         # 需要「升级 -> 重启 shell -> 再升级」两阶段，单跑一次在 CI 上
@@ -93,33 +93,79 @@ jobs:
           # MINGW64 已被 setup-msys2 标记 deprecated（会打 warning），但本项目
           # 的 DLL 闭包扫描依赖 /mingw64 布局，暂不迁移，先消除警告噪音。
           suppress-deprecation-warnings: msystem-mingw64
-          # 关于 2026-11 本步连续 exit 1（已于 2026-11-22 定位，非本项目代码问题）：
-          #   根因 = MSYS2 签名密钥轮换过渡期，全新安装的 gnupg 信任库对新数据库报
-          #   "signature ... is unknown trust / invalid or corrupted database (PGP
-          #   signature)"，pacman -Syuu 失败 → cmd.exe exit 1。见 msys2/setup-msys2
-          #   issue #615（官方确认：重启 job 数小时后自愈，无稳定配置 workaround，
-          #   与 x86_64 同样适用）。11-14 全绿、11-21 起连红即此因。
-          #   处置 = 等 MSYS2 侧修复后手动 rerun；不要为此改代码/降级 SigLevel。
-          install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-gcc-libs
-            mingw-w64-x86_64-gcc-fortran
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-qt5-base
-            mingw-w64-x86_64-qt5-tools
-            mingw-w64-x86_64-qt5-translations
-            mingw-w64-x86_64-qt5-svg
-            mingw-w64-x86_64-qt5-declarative
-            mingw-w64-x86_64-yaml-cpp
-            mingw-w64-x86_64-libssh2
-            mingw-w64-x86_64-libarchive
-            mingw-w64-x86_64-boost
-            mingw-w64-x86_64-zlib
-            mingw-w64-x86_64-openssl
-            mingw-w64-x86_64-sqlite3
-            mingw-w64-x86_64-7zip
-            mingw-w64-x86_64-make
+          # 依赖安装刻意移出本步骤（install 留空），改由下一步先修复密钥环再安装。
+          # 否则 action 内部 pacman -S 在密钥环缺失时直接 exit 1，后续步骤无机会兜底。
+          install: ''
+
+      - name: 修复 MSYS2 密钥环并安装 MinGW-w64 工具链与依赖
+        # 2026-11 起连续红灯（#37~#62）根因与根治（msys2/setup-msys2#615，2026-12-23 结论）：
+        #   setup-msys2 首次启动执行 07-pacman-key.post 时，pacman-key --populate msys2
+        #   在 "Appending keys from msys2.gpg." 偶发静默跳过（疑似 Cobalt 200 上 gpg 段错误），
+        #   导致 msys2 开发密钥未导入，pacman -S 报 "signature ... is unknown trust"、
+        #   cmd.exe exit 1。此前误判为「密钥轮换过渡期、等上游自愈」，一个多月未恢复。
+        #   本步重试 --populate 并校验开发密钥确实在信任库中，再安装依赖；
+        #   全程保留默认 SigLevel，不降级签名校验。
+        #
+        # 包名坑（已按 packages.msys2.org 索引逐一核对）：
+        #   ✗ mingw-w64-x86_64-toolchain  —— 无此包，用 mingw-w64-x86_64-gcc
+        #   ✗ mingw-w64-x86_64-qt5        —— 无此包，用 qt5-base 及所需子模块
+        #   ✗ mingw-w64-x86_64-openbabel  —— MSYS2 仓库中不存在
+        #   ✗ mingw-w64-x86_64-openmesh   —— MSYS2 仓库中不存在
+        #   ✗ p7zip / mingw-w64-x86_64-p7zip —— 无此包，用 mingw-w64-x86_64-7zip
+        # 之所以不装 openbabel/openmesh 系统包也没关系：CMakeLists.txt 的
+        # 非 LINUX 分支本就 add_subdirectory(modules/openbabel|openmesh)，
+        # 从 submodules-package 解出的源码内嵌构建（见 CMakeLists 第 104、288 行）。
+        #
+        # qt5-translations 不可省：它提供 /mingw64/share/qt5/translations/qt_zh_CN.qm，
+        # 即 Qt 自身的中文翻译（标准对话框的 Cancel/OK/Open/Save 等按钮文案）。
+        # 缺它时 IQmol 自己的 zh_CN.qm 照常工作，但标准按钮仍是英文，
+        # 且 package_windows.sh 的发布前自检会硬拦截：
+        #   ERROR: 分发包缺少 Qt 标准翻译 (bin/translations/qt*_zh_CN.qm)
+        # 注意它和 qt5-tools 是两个包：lrelease 归 qt5-tools，翻译资源归 qt5-translations。
+        run: |
+          set -e
+          # 1) 重试 populate，直到 MSYS2 开发密钥确实进入信任库
+          FOUND=0
+          for i in 1 2 3 4 5; do
+            pacman-key --populate msys2 >/dev/null 2>&1 || true
+            if pacman-key --list-keys 2>/dev/null | grep -q 'Christoph Reiter'; then
+              echo "MSYS2 密钥环就绪（第 $i 次尝试）"
+              FOUND=1
+              break
+            fi
+            echo "::warning::第 $i 次 populate 未导入开发密钥，重试"
+          done
+          if [ "$FOUND" != "1" ]; then
+            # 兜底：刷新密钥（保留 SigLevel，不跳过签名校验）
+            pacman-key --refresh-keys || true
+            pacman-key --populate msys2
+          fi
+          pacman-key --list-keys | grep -q 'Christoph Reiter' || {
+            echo "::error::MSYS2 开发密钥未就位，中止安装"
+            exit 1
+          }
+          # 2) 安装依赖（先同步数据库，避免旧索引）
+          pacman -Sy --noconfirm --overwrite '*'
+          pacman -S --needed --noconfirm --overwrite '*' \
+            mingw-w64-x86_64-gcc \
+            mingw-w64-x86_64-gcc-libs \
+            mingw-w64-x86_64-gcc-fortran \
+            mingw-w64-x86_64-cmake \
+            mingw-w64-x86_64-ninja \
+            mingw-w64-x86_64-qt5-base \
+            mingw-w64-x86_64-qt5-tools \
+            mingw-w64-x86_64-qt5-translations \
+            mingw-w64-x86_64-qt5-svg \
+            mingw-w64-x86_64-qt5-declarative \
+            mingw-w64-x86_64-yaml-cpp \
+            mingw-w64-x86_64-libssh2 \
+            mingw-w64-x86_64-libarchive \
+            mingw-w64-x86_64-boost \
+            mingw-w64-x86_64-zlib \
+            mingw-w64-x86_64-openssl \
+            mingw-w64-x86_64-sqlite3 \
+            mingw-w64-x86_64-7zip \
+            mingw-w64-x86_64-make \
             git
 
       - name: 环境自检（便于失败时定位）
