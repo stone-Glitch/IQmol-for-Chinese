@@ -37,9 +37,11 @@ fi
 
 BUILD_DIR="$SRC_DIR/build"
 BIN_DIR="$BUILD_DIR/bin"
-MINGW_PREFIX="${MINGW_PREFIX:-/mingw64}"
+MINGW_PREFIX="${MINGW_PREFIX:-/ucrt64}"
 if [ ! -d "$MINGW_PREFIX" ]; then
-  for _p in /mingw64 /c/msys64/mingw64 /d/msys64/mingw64 /c/msys2/mingw64; do
+  for _p in /ucrt64 /mingw64 \
+            /c/msys64/ucrt64 /d/msys64/ucrt64 /c/msys2/ucrt64 \
+            /c/msys64/mingw64 /d/msys64/mingw64 /c/msys2/mingw64; do
     if [ -d "$_p" ]; then MINGW_PREFIX="$_p"; break; fi
   done
 fi

@@ -16,12 +16,14 @@ set -u
 
 # ===== 可调参数（可用环境变量覆盖）=====
 CMAKE_BIN="${CMAKE_BIN:-cmake}"
-# MINGW64 终端里 MinGW 根目录就是 /mingw64（MSYS2 装在哪个盘都一样），
-# 不要写成 /c/msys64/mingw64 或 /d/msys64/mingw64 —— 那是错的，会让 CMake
-# 找不到 Qt / Boost，Generate 阶段直接失败。
-MINGW_PREFIX="${MINGW_PREFIX:-/mingw64}"
+# MSYS2 的 MinGW 根目录取决于所用终端：UCRT64 为 /ucrt64（推荐，MINGW64 已弃用），
+# MINGW64 为 /mingw64。不要写成 /c/msys64/ucrt64 或 /d/msys64/ucrt64 —— 那是错的，
+# 会让 CMake 找不到 Qt / Boost，Generate 阶段直接失败。可用 MINGW_PREFIX 覆盖。
+MINGW_PREFIX="${MINGW_PREFIX:-/ucrt64}"
 if [ ! -d "$MINGW_PREFIX" ]; then
-  for _p in /mingw64 /c/msys64/mingw64 /d/msys64/mingw64 /c/msys2/mingw64; do
+  for _p in /ucrt64 /mingw64 \
+            /c/msys64/ucrt64 /d/msys64/ucrt64 /c/msys2/ucrt64 \
+            /c/msys64/mingw64 /d/msys64/mingw64 /c/msys2/mingw64; do
     if [ -d "$_p" ]; then MINGW_PREFIX="$_p"; break; fi
   done
 fi
