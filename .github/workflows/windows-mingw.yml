@@ -163,7 +163,8 @@ jobs:
             mingw-w64-ucrt-x86_64-sqlite \
             mingw-w64-ucrt-x86_64-7zip \
             mingw-w64-ucrt-x86_64-make \
-            git > /tmp/iqmol_pacman_s.log 2>&1
+            git \
+            python3 > /tmp/iqmol_pacman_s.log 2>&1
           RC=$?
           if [ "$RC" != "0" ]; then
             echo "::error::pacman -S 失败(rc=$RC): $(tail -35 /tmp/iqmol_pacman_s.log | tr '\n' '|')"
@@ -237,7 +238,11 @@ jobs:
       # 若上游 bump 了子模块 commit 而离线包未重打，这里会 fail，避免 CI 静默
       # 用旧源码构建出"能过但不对"的包。
       - name: 子模块版本漂移校验
-        run: scripts/check_submodules_drift.sh
+        run: |
+          for c in git awk tr sort mktemp python3; do
+            command -v "$c" >/dev/null || { echo "::error::缺少命令 $c"; exit 1; }
+          done
+          scripts/check_submodules_drift.sh
 
       # 关键：必须走 scripts/build_windows.sh，不能直接 cmake。
       # 该脚本承载了 Windows 专属的全部修复，直接 cmake 会绕过它们导致必崩：
