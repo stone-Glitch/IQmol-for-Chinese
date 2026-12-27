@@ -423,9 +423,13 @@ jobs:
         #     Referenced from: .../Contents/Frameworks/libgfortran.5.dylib
         # macdeployqt 只捆绑 Qt 框架，不会拷贝 Homebrew gcc 的 libgfortran 运行依赖
         # （libgcc_s.1.1.dylib / libquadmath.0.dylib 等）。r4 macOS 包因此在未安装
-        # Homebrew gcc 的 Mac 上无法启动。此处递归扫描 bundle 内所有 Mach-O，
-        # 把所有非系统 Homebrew 运行库拷入 Contents/Frameworks 并改写引用为
-        # @executable_path/../Frameworks/<basename>，使 .app 真正自包含。
+        # Homebrew gcc 的 Mac 上无法启动。
+        #
+        # 注意：#52 的 dyld 报错已证明主二进制的 rpath 包含 Contents/Frameworks
+        # （它确实到该目录找过 libgcc_s.1.1.dylib，只是文件不存在），因此这里**只复制
+        # 缺失的 dylib 到 Contents/Frameworks，不改写 install_name**：
+        # install_name_tool -change 在 #53 因 Mach-O headerpad 不足等原因失败，
+        # 且改用 @rpath 解析即可，无需缩短/重写既有加载命令。
         run: |
           set -e
           APP=build/bin/IQmol.app
@@ -437,6 +441,8 @@ jobs:
           BREW_PREFIX = subprocess.check_output(["brew", "--prefix"], text=True).strip()
           SYSTEM = ("/usr/lib/", "/System/Library/")
           MAGIC = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
+          SEARCH = [os.path.join(BREW_PREFIX, "lib"),
+                    os.path.join(BREW_PREFIX, "opt", "gcc", "lib")]
 
           def macho_files():
               for root, _, files in os.walk(APP):
@@ -444,9 +450,12 @@ jobs:
                       p = os.path.join(root, f)
                       if os.path.islink(p):
                           continue
-                      with open(p, "rb") as fh:
-                          if fh.read(4) not in MAGIC:
-                              continue
+                      try:
+                          with open(p, "rb") as fh:
+                              if fh.read(4) not in MAGIC:
+                                  continue
+                      except OSError:
+                          continue
                       yield p
 
           def deps_of(p):
@@ -455,50 +464,53 @@ jobs:
                       for ln in out.splitlines()[1:] if ln.strip()]
 
           def find_in_brew(base):
-              for root, _, files in os.walk(os.path.join(BREW_PREFIX, "lib")):
-                  if base in files:
-                      return os.path.join(root, base)
+              for root in SEARCH:
+                  if not os.path.isdir(root):
+                      continue
+                  for d, _, files in os.walk(root):
+                      if base in files:
+                          return os.path.join(d, base)
               return None
 
-          queue = list(macho_files())
-          seen = set()
-          copied = {}
-          changed = 0
-          while queue:
-              p = queue.pop(0)
-              if p in seen:
-                  continue
-              seen.add(p)
-              for dep in deps_of(p):
-                  if dep.startswith(SYSTEM) or dep.startswith("@executable_path/") or dep.startswith("@loader_path/"):
+          try:
+              queue = list(macho_files())
+              seen = set()
+              copied = {}
+              while queue:
+                  p = queue.pop(0)
+                  if p in seen:
                       continue
-                  base = os.path.basename(dep)
-                  if not (dep.startswith(BREW_PREFIX) or dep.startswith("@rpath/")):
-                      continue
-                  target = os.path.join(FW, base)
-                  if not os.path.exists(target):
-                      src = find_in_brew(base)
-                      if not src:
-                          sys.exit("::error::未找到运行库 %s（被 %s 引用）" % (dep, p))
-                      shutil.copy2(src, target)
-                      os.chmod(target, 0o755)
-                      copied[base] = src
-                      queue.append(target)
-                  new_ref = "@executable_path/../Frameworks/" + base
-                  if dep != new_ref:
-                      subprocess.check_call(["install_name_tool", "-change", dep, new_ref, p])
-                      changed += 1
-
-          main = os.path.join(APP, "Contents/MacOS/IQmol")
-          rpaths = subprocess.check_output(["otool", "-l", main], text=True)
-          if "@executable_path/../Frameworks" not in rpaths:
-              subprocess.check_call(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", main])
-          print("补齐 Homebrew 运行库 %d 个，改写引用 %d 处" % (len(copied), changed))
-          for k, v in copied.items():
-              print("  %s <- %s" % (k, v))
+                  seen.add(p)
+                  for dep in deps_of(p):
+                      if dep.startswith(SYSTEM) or dep.startswith("@executable_path/") or dep.startswith("@loader_path/"):
+                          continue
+                      if not (dep.startswith(BREW_PREFIX) or dep.startswith("@rpath/")):
+                          continue
+                      base = os.path.basename(dep)
+                      target = os.path.join(FW, base)
+                      if not os.path.exists(target):
+                          src = find_in_brew(base)
+                          if not src:
+                              print("::error::未找到运行库 %s（被 %s 引用，搜索 %s）" % (dep, p, SEARCH))
+                              sys.exit(1)
+                          shutil.copy2(src, target)
+                          os.chmod(target, 0o755)
+                          copied[base] = src
+                          queue.append(target)
+              main = os.path.join(APP, "Contents/MacOS/IQmol")
+              rpaths = subprocess.check_output(["otool", "-l", main], text=True)
+              if "@executable_path/../Frameworks" not in rpaths:
+                  subprocess.check_call(["install_name_tool", "-add_rpath", "@executable_path/../Frameworks", main])
+              print("补齐 Homebrew 运行库 %d 个: %s" % (len(copied), ", ".join(sorted(copied))))
+          except Exception as e:
+              print("::error::补齐运行库失败: %s" % e)
+              sys.exit(1)
           PY
           echo "::warning::DIAG 补齐后 Frameworks 中 dylib 数: $(find "$APP/Contents/Frameworks" -maxdepth 1 -name '*.dylib' | wc -l)"
-          codesign -s - --force --deep "$APP"
+          codesign -s - --force --deep "$APP" || {
+            echo "::error::ad-hoc 重签失败: $(codesign -s - --force --deep "$APP" 2>&1 | tail -10 | tr '\n' '|')"
+            exit 1
+          }
 
       - name: 冒烟测试（启动存活 + 日志确认，失败即阻断）
         # 2026-12-27 补运行期门禁：原流程只检查 .app 目录存在，未验证 app 能否启动。
