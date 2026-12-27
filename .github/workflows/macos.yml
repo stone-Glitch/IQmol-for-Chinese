@@ -459,11 +459,17 @@ jobs:
                       yield p
 
           def deps_of(p):
+              # 只认带 "(compatibility version" 的缩进行：otool -L 对 universal
+              # 二进制会先输出 "Arch: arm64"，若简单跳过第一行就会把 Mach-O 自身
+              # 路径误当成依赖（#54 即因此追到 qtvirtualkeyboardplugin.dylib 自身）。
               out = subprocess.check_output(["otool", "-L", p], text=True)
               return [ln.strip().split(" (")[0]
-                      for ln in out.splitlines()[1:] if ln.strip()]
+                      for ln in out.splitlines()
+                      if ln.startswith("\t") and " (compatibility version" in ln]
 
-          def find_in_brew(base):
+          def find_in_brew(base, dep):
+              if os.path.isfile(dep):
+                  return dep
               for root in SEARCH:
                   if not os.path.isdir(root):
                       continue
@@ -487,9 +493,11 @@ jobs:
                       if not (dep.startswith(BREW_PREFIX) or dep.startswith("@rpath/")):
                           continue
                       base = os.path.basename(dep)
+                      if base == os.path.basename(p):
+                          continue
                       target = os.path.join(FW, base)
                       if not os.path.exists(target):
-                          src = find_in_brew(base)
+                          src = find_in_brew(base, dep)
                           if not src:
                               print("::error::未找到运行库 %s（被 %s 引用，搜索 %s）" % (dep, p, SEARCH))
                               sys.exit(1)
