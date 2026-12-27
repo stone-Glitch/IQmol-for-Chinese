@@ -77,5 +77,32 @@ jobs:
       - name: Test Project
         run: |
           cd build
-          ctest
+          ctest --output-on-failure
+
+      - name: 运行期冒烟（Xvfb + 控制通道，失败即阻断）
+        # 2026-12-27 补运行期门禁：此前 CI 只证明「可编译」，无启动与协议验证。
+        # 仅在 x86_64 Release 跑一次，避免双倍耗时；Linux 侧 Xvfb + llvmpipe 已验证可用。
+        if: ${{ matrix.os == 'ubuntu-24.04' && matrix.type == 'Release' }}
+        run: |
+          set -e
+          sudo apt-get install -y xvfb
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/iqmol-rt"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          sleep 2
+          export DISPLAY=:99
+          export LIBGL_ALWAYS_SOFTWARE=1
+          ./build/IQmol >/tmp/iqmol_smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 8
+          if ! python3 scripts/iqmol_control_smoke.py; then
+            echo "::error::控制通道冒烟失败"
+            echo "--- iqmol 日志 ---"
+            tail -40 /tmp/iqmol_smoke.log || true
+            kill "$APP_PID" 2>/dev/null || true
+            exit 1
+          fi
+          kill "$APP_PID" 2>/dev/null || true
+          echo "--- 运行期冒烟通过 ---"
 

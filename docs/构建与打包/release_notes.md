@@ -91,8 +91,10 @@ shasum -a 256 -c SHA256SUMS-macos.txt
 - 控制通道运行时行为仅在 Linux x86_64 实测；Windows x64 与 macOS 15 (arm64)
   的构建与打包链路均已打通并随 r3 分发（macOS 见
   [run #43547123194](https://github.com/stone-Glitch/IQmol-for-Chinese/actions/runs/43547123194)，
-  `macos-15` / arm64，16 步全绿，r3 资产 35.2 MB），但**尚未做真机 GUI 启动验证**，
-  也未做 Apple 签名与公证；
+  `macos-15` / arm64，16 步全绿，r3 资产 35.2 MB），但**尚未做物理真机 GUI 启动验证**，
+  也未做 Apple 签名与公证；r4 Windows 分发包已于 2026-12-27 在 Wine 9.0 + Xvfb 下
+  完成运行期验证（启动、中文界面、`Dyson.fchk` 加载与渲染通过，非真机，
+  见 `docs/验证记录/2026-12-27-Windows-r4-Wine运行期验证.md`）；
 - Q-Chem 是独立第三方组件，其部分对话框仍为英文，不在本仓库汉化范围。
 
 ## 验证摘要

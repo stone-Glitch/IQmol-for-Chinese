@@ -417,6 +417,34 @@ jobs:
             echo "::warning::bundle 内未发现 zh_CN.qm，界面将回退英文（需 lrelease 在 PATH 且可用）"
           fi
 
+      - name: 冒烟测试（启动存活 + 日志确认，失败即阻断）
+        # 2026-12-27 补运行期门禁：原流程只检查 .app 目录存在，未验证 app 能否启动。
+        # 在 macdeployqt 捆绑后按默认平台启动 10 秒，要求进程存活且写出
+        # 「Session Started」日志；默认平台即真实用户双击的启动路径。
+        run: |
+          set -e
+          APP=build/bin/IQmol.app
+          LOG="$HOME/.iqmol.log"
+          rm -f "$LOG" 2>/dev/null || true
+          "$APP/Contents/MacOS/IQmol" > /tmp/iqmol_mac_smoke.log 2>&1 &
+          PID=$!
+          sleep 10
+          if ! kill -0 "$PID" 2>/dev/null; then
+            echo "::error::IQmol.app 启动后退出"
+            echo "--- stderr ---"; tail -40 /tmp/iqmol_mac_smoke.log || true
+            echo "--- log ---"; tail -20 "$LOG" 2>/dev/null || true
+            exit 1
+          fi
+          kill "$PID" 2>/dev/null || true
+          if [ ! -f "$LOG" ] || ! grep -q "Session Started" "$LOG"; then
+            echo "::error::未写出启动日志 $LOG"
+            tail -40 /tmp/iqmol_mac_smoke.log || true
+            exit 1
+          fi
+          echo "--- 启动日志 ---"
+          head -8 "$LOG"
+          echo "--- 冒烟测试通过 ---"
+
       - name: 打包为 zip 产物
         run: |
           cd build/bin

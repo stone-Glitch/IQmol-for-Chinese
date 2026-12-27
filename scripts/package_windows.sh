@@ -208,6 +208,54 @@ if [ "$MAKE_ZIP" -eq 1 ]; then
   powershell -NoProfile -Command \
     "Compress-Archive -Path 'IQmol' -DestinationPath '$PKG_NAME.zip' -Force" \
     && echo "    完成: $OUT_DIR/$PKG_NAME.zip  ($(du -h "$PKG_NAME.zip" | cut -f1))"
+
+  # ⚠️ PowerShell Compress-Archive 在 Windows 上把条目名写成反斜杠
+  #    （IQmol\bin\IQmol.exe），不符合 ZIP 规范的 `/` 分隔符：Linux/macOS 的
+  #    unzip 会报 "appears to use backslashes as path separators" 并把所有文件
+  #    当成平铺的怪名字文件（2026-12-27 Wine 验证时实测）。此处用 Python 标准库
+  #    重写条目名为正斜杠，保留原压缩方式与时间戳，内容不变。
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$PKG_NAME.zip" <<'PY'
+import os, sys, zipfile
+
+path = sys.argv[1]
+tmp = path + ".norm.zip"
+fixed = 0
+with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+    for info in src.infolist():
+        name = info.filename.replace("\\", "/")
+        if name != info.filename:
+            fixed += 1
+        if name.endswith("/"):
+            continue
+        zi = zipfile.ZipInfo(name, date_time=info.date_time)
+        zi.external_attr = info.external_attr
+        zi.flag_bits = info.flag_bits
+        zi.compress_type = info.compress_type
+        dst.writestr(zi, src.read(info))
+os.replace(tmp, path)
+print("    zip 条目路径规范化: %d 个反斜杠条目改为正斜杠" % fixed)
+PY
+  else
+    echo "    ⚠ 未找到 python3，跳过 zip 条目路径规范化（Linux/macOS 解压可能告警）"
+  fi
+
+  # 结构自检：ZIP 条目不得再含反斜杠
+  if command -v python3 >/dev/null 2>&1; then
+    if ! python3 - "$PKG_NAME.zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    bad = [n for n in z.namelist() if "\\" in n]
+if bad:
+    print("    ✗ %d 个条目仍含反斜杠，例如: %s" % (len(bad), bad[:3]))
+    sys.exit(1)
+print("    OK: zip 条目全部使用正斜杠路径分隔符")
+PY
+    then
+      echo "::error::ZIP 条目仍含反斜杠路径分隔符"
+      exit 1
+    fi
+  fi
 fi
 
 echo ""

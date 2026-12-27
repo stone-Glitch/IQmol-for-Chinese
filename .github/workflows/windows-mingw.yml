@@ -323,10 +323,33 @@ jobs:
         # 让人误以为构建失败。改成不阻塞——真正的失败在上面 11 步。
         continue-on-error: true
 
-      - name: 冒烟测试（验证 exe 可启动）
+      - name: 冒烟测试（启动存活 + 日志确认，失败即阻断）
+        # 2026-12-27 去除假门禁：原实现 `timeout 20 ./bin/IQmol.exe --version || true`
+        # 叠加 continue-on-error: true，即使 exe 启动即崩也判绿。
+        # 现改为真门禁：默认平台启动 10 秒内进程存活，且日志写出
+        # 「Session Started」「IQmol Version」两行；任一不满足即 job 失败。
+        # 注：分发包 platforms/ 只随带 qwindows.dll（未含 qoffscreen.dll），故不能加
+        #     `-platform offscreen`；默认平台即真实用户双击的启动路径。
         run: |
-          cd build
-          # GUI 程序无控制台输出；能跑过 3 秒不崩溃、且写出日志即视为启动成功
-          timeout 20 ./bin/IQmol.exe --version || true
-          echo "--- 冒烟测试完成 ---"
-        continue-on-error: true
+          set -e
+          EXE="$(cygpath -w "$PWD/build/bin/IQmol.exe")"
+          BIN="$(cygpath -w "$PWD/build/bin")"
+          HOME_U="$(cygpath -u "${USERPROFILE:-/c/Users/$USERNAME}")"
+          LOG="$HOME_U/.iqmol.log"
+          rm -f "$LOG" 2>/dev/null || true
+          powershell -NoProfile -Command "
+            \$p = Start-Process -FilePath '$EXE' -WorkingDirectory '$BIN' -PassThru
+            Start-Sleep -Seconds 10
+            if (\$p.HasExited) { Write-Output ('SMOKE_EXITED:' + \$p.ExitCode); exit 1 }
+            Write-Output 'SMOKE_ALIVE'
+            Stop-Process -Id \$p.Id -Force
+          "
+          if [ ! -f "$LOG" ]; then
+            echo "::error::启动后未生成日志 $LOG"
+            exit 1
+          fi
+          grep -q "Session Started" "$LOG" || { echo "::error::日志缺少 Session Started"; tail -30 "$LOG"; exit 1; }
+          grep -q "IQmol Version" "$LOG" || { echo "::error::日志缺少 IQmol Version"; tail -30 "$LOG"; exit 1; }
+          echo "--- 启动日志 ---"
+          head -8 "$LOG"
+          echo "--- 冒烟测试通过 ---"
