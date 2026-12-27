@@ -421,24 +421,42 @@ jobs:
         # 2026-12-27 补运行期门禁：原流程只检查 .app 目录存在，未验证 app 能否启动。
         # 在 macdeployqt 捆绑后按默认平台启动 10 秒，要求进程存活且写出
         # 「Session Started」日志；默认平台即真实用户双击的启动路径。
+        #
+        # 2026-12-27 run #51 首次实跑暴露「IQmol.app 启动后退出」。macos-15 是 Apple
+        # Silicon (arm64)，内核要求所有 Mach-O 至少带 ad-hoc 签名；CI 无 Apple 开发者
+        # 证书，macdeployqt 只签框架、不保证主二进制已签，直接执行可能被 SIGKILL。
+        # 故此处补 ad-hoc 签名 + DYLD_FRAMEWORK_PATH，并把 stderr / 日志尾部回写为
+        # annotation（匿名 CI 无法读取 job 日志正文，靠 annotation 定位根因）。
+        # 注意：ad-hoc 签名仅用于让 CI 能启动验证，不等于 Apple 开发者签名与公证。
         run: |
           set -e
           APP=build/bin/IQmol.app
+          BIN="$APP/Contents/MacOS/IQmol"
           LOG="$HOME/.iqmol.log"
+          FW="$APP/Contents/Frameworks"
           rm -f "$LOG" 2>/dev/null || true
-          "$APP/Contents/MacOS/IQmol" > /tmp/iqmol_mac_smoke.log 2>&1 &
+          codesign -s - --force --deep "$APP" > /tmp/iqmol_codesign.log 2>&1 || {
+            echo "::warning::DIAG ad-hoc 签名失败: $(tail -10 /tmp/iqmol_codesign.log | tr '\n' '|')"
+          }
+          echo "::warning::DIAG mac smoke: $(sw_vers | tr '\n' ' ') | $(uname -m) | qt.conf: $(cat "$APP/Contents/Resources/qt.conf" 2>/dev/null | tr '\n' '|')"
+          echo "::warning::DIAG otool -L: $(otool -L "$BIN" 2>/dev/null | head -12 | tr '\n' '|' | cut -c1-1200)"
+          export DYLD_FRAMEWORK_PATH="$FW"
+          export DYLD_LIBRARY_PATH="$FW"
+          "$BIN" > /tmp/iqmol_mac_smoke.log 2>&1 &
           PID=$!
           sleep 10
+          RC=0
           if ! kill -0 "$PID" 2>/dev/null; then
-            echo "::error::IQmol.app 启动后退出"
-            echo "--- stderr ---"; tail -40 /tmp/iqmol_mac_smoke.log || true
-            echo "--- log ---"; tail -20 "$LOG" 2>/dev/null || true
+            wait "$PID" 2>/dev/null || RC=$?
+            ERR="$(tail -40 /tmp/iqmol_mac_smoke.log 2>/dev/null | tr '\n' '|' | cut -c1-1500)"
+            LOGTAIL="$(tail -20 "$LOG" 2>/dev/null | tr '\n' '|' | cut -c1-1000)"
+            echo "::error::IQmol.app 启动后退出(rc=$RC)｜stderr: ${ERR:-（空）}｜log: ${LOGTAIL:-（无）}"
             exit 1
           fi
           kill "$PID" 2>/dev/null || true
           if [ ! -f "$LOG" ] || ! grep -q "Session Started" "$LOG"; then
-            echo "::error::未写出启动日志 $LOG"
-            tail -40 /tmp/iqmol_mac_smoke.log || true
+            ERR="$(tail -40 /tmp/iqmol_mac_smoke.log 2>/dev/null | tr '\n' '|' | cut -c1-1500)"
+            echo "::error::未写出启动日志 $LOG｜stderr: ${ERR:-（空）}"
             exit 1
           fi
           echo "--- 启动日志 ---"
